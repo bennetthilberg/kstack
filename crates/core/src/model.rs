@@ -5,10 +5,14 @@ use serde::{Deserialize, Serialize};
 pub struct ListItem {
     pub id: u64,
     pub publication: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
     pub title: String,
     pub subtitle: String,
     pub time: String,
     pub day: Option<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub opened_at: u64,
     pub words: u32,
     pub fraction: f32,
     pub server_fraction: Option<f32>,
@@ -20,6 +24,10 @@ pub struct ListItem {
     pub comments: u32,
     pub thumbnail: Option<usize>,
     pub cover_url: Option<String>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl ListItem {
@@ -112,6 +120,8 @@ pub struct Library {
     pub session_expiring: bool,
     pub continue_reading: Option<ListItem>,
     pub page_count_hint: [usize; 3],
+    pub more_posts: [bool; 3],
+    pub loading_posts: [bool; 3],
     pub reading_speed: u32,
     pub clock: String,
     pub battery: u8,
@@ -137,6 +147,8 @@ impl Default for Library {
             session_expiring: false,
             continue_reading: None,
             page_count_hint: [0; 3],
+            more_posts: [false; 3],
+            loading_posts: [false; 3],
             reading_speed: 230,
             clock: String::new(),
             battery: 100,

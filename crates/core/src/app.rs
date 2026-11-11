@@ -1,7 +1,7 @@
 use crate::{
     content::Article,
     gfx::{Bitmap, Frame, Theme},
-    model::{Library, Menu, Tab},
+    model::{Library, ListItem, Menu, Tab},
     paginate::Position,
     store::State,
     ui::{
@@ -136,6 +136,7 @@ impl App {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        let opened_at = state.opened_at;
         let mut reader = Reader::new(
             article,
             self.state.reading.clone(),
@@ -170,22 +171,35 @@ impl App {
         {
             reader.server_progress = Some(server);
         }
-        if let Some(item) = self
+        let mut history_row = self
             .library
             .lists
             .iter()
             .flatten()
             .find(|item| item.id == id)
             .cloned()
-        {
-            let mut item = item;
-            item.day = Some("Today".into());
-            item.time = format!("Opened {}", self.library.clock);
-            item.unread = false;
-            let history = &mut self.library.lists[Tab::History as usize];
-            history.retain(|entry| entry.id != id);
-            history.insert(0, item);
+            .unwrap_or_else(|| ListItem {
+                id,
+                title: reader.article.title.clone(),
+                subtitle: reader.article.subtitle.clone(),
+                words: reader.article.words,
+                ..ListItem::default()
+            });
+        if history_row.author.is_empty() {
+            history_row.author.clone_from(&reader.article.author);
         }
+        if history_row.publication.is_empty() || history_row.publication == "Substack" {
+            history_row
+                .publication
+                .clone_from(&reader.article.publication);
+        }
+        history_row.day = Some("Today".into());
+        history_row.time = format!("Opened {}", self.library.clock);
+        history_row.opened_at = opened_at;
+        history_row.unread = false;
+        let history = &mut self.library.lists[Tab::History as usize];
+        history.retain(|entry| entry.id != id);
+        history.insert(0, history_row);
         self.reader = Some(reader);
         self.library.menu = None;
         self.state.current = Some(id);
@@ -321,7 +335,7 @@ impl App {
         let swipe = axis.abs() >= 40 && elapsed <= Duration::from_millis(700);
         match &self.layout {
             Layout::Library(layout) => {
-                if swipe {
+                if axis.abs() >= 40 {
                     if self.library.menu.is_some() && dy >= 40 {
                         return self.back();
                     }
@@ -442,8 +456,9 @@ impl App {
                 }
             }
             A::Comments(index) => {
-                if let Some(item) = self.library.items().get(index) {
-                    return Effect::Comments(item.id);
+                if let Some(id) = self.library.items().get(index).map(|item| item.id) {
+                    self.library.menu = None;
+                    return Effect::Comments(id);
                 }
             }
             A::Setting(index) => {

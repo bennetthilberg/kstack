@@ -40,8 +40,8 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 
 Open `kstack` in the Library. Use the laptop sign-in page on the Kindle if Substack does not deliver an email code. Use your own Wi-Fi. The laptop page sends the session cookie across the local network without encryption.
 
-- [ ] Sign in and open Inbox, Saved, and History. Do they show the posts you expect?
-- [ ] Open a paid post from a publication you subscribe to. Can you read past the preview?
-- [ ] Download a post, turn off Wi-Fi, and reopen it. Does it keep its text, pictures, and your reading position?
-- [ ] Open Comments and then a reply thread. Can you page through both?
+- [x] Opened Inbox, Saved, and History on a signed-in Kindle. Older Inbox and Saved pages loaded, and author names appeared in Saved and History.
+- [x] Downloaded a post and reopened it with Wi-Fi off. The text, pictures, and reading position matched. Sleep and wake kept the same page.
+- [x] Opened Comments and a reply thread on the Kindle.
+- [ ] Verify full access with a paid post the account can read beyond the preview. The samples checked so far returned previews.
 - [ ] Use the packaged reader for one day. Note any slow page turns, visible traces, missed taps, or places where you lose your position.

@@ -176,6 +176,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 let page = app.library.page;
                 let tab = app.library.tab;
                 let auth = live.as_ref().is_some_and(Live::showing_auth);
+                let was_list = !auth && current_list(&app);
                 let effect = if auth {
                     live.as_mut().unwrap().auth_tap(&mut app, start, end)
                 } else {
@@ -185,15 +186,10 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     live.effect(&mut app, &effect);
                     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
                     let axis = if dx.abs() >= dy.abs() { dx } else { dy };
-                    if previous.is_none()
-                        && current_list(&app)
-                        && tab == app.library.tab
-                        && page == app.library.page
-                        && axis <= -40
-                        && down.elapsed() <= Duration::from_millis(700)
-                    {
-                        live.next_feed(tab, app.library.settings.hide_media);
-                    }
+                    let forward =
+                        was_list && current_list(&app) && tab == app.library.tab && axis <= -40;
+                    let stayed_on_page = page == app.library.page;
+                    live.library_gesture(&mut app, forward, stayed_on_page);
                 }
                 if effect == Effect::Exit {
                     break;

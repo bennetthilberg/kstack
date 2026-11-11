@@ -51,7 +51,7 @@ impl Default for Reading {
 
 impl Reading {
     pub fn margin(&self) -> i32 {
-        [36, 52, 72][self.margin.min(2)]
+        [10, 18, 32][self.margin.min(2)]
     }
     pub fn size(&self) -> u16 {
         SIZES[self.size.min(SIZES.len() - 1)]

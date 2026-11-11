@@ -87,6 +87,9 @@ pub struct Live {
     hits: Vec<(Rect, Action)>,
     handoff: Option<Handoff>,
     feeds: [Feed; 3],
+    feed_pending: [bool; 3],
+    warmed_feed: [bool; 3],
+    advance_page: Option<(Tab, usize)>,
     pending: HashSet<u64>,
     deferred: Option<Feed>,
     first_draw: Instant,
@@ -112,6 +115,7 @@ impl Live {
         });
         app.library = Library {
             lists: std::array::from_fn(|index| feeds[index].items.clone()),
+            more_posts: std::array::from_fn(|index| feeds[index].cursor.is_some()),
             tab: Tab::ALL[app.state.tab.min(2)],
             page: app.state.page,
             settings: app.state.settings.clone(),
@@ -130,6 +134,9 @@ impl Live {
             hits: Vec::new(),
             handoff: None,
             feeds,
+            feed_pending: [false; 3],
+            warmed_feed: [false; 3],
+            advance_page: None,
             pending: HashSet::new(),
             deferred: None,
             first_draw: Instant::now(),
@@ -423,6 +430,15 @@ impl Live {
     }
 
     pub fn reading(&mut self, app: &App, old: Option<(u64, usize)>, current: Option<(u64, usize)>) {
+        if let Some((id, _)) = current
+            && old.is_none_or(|(previous, _)| previous != id)
+            && let Some(row) = app.library.lists[Tab::History as usize]
+                .iter()
+                .find(|row| row.id == id)
+        {
+            self.feeds[Tab::History as usize].remember_open(row.clone());
+            let _ = store::write(&feed_path(Tab::History), &self.feeds[Tab::History as usize]);
+        }
         if old == current || !app.state.settings.sync_read_state || !self.signed_in {
             return;
         }
@@ -520,15 +536,51 @@ impl Live {
         }
     }
 
-    pub fn next_feed(&mut self, tab: Tab, hide_media: bool) {
-        if self.signed_in
-            && let Some(cursor) = self.feeds[tab as usize].cursor.take()
-        {
-            let _ = self.jobs.send(Job::Feed(tab, Some(cursor), hide_media));
+    pub fn library_gesture(&mut self, app: &mut App, forward: bool, stayed_on_page: bool) {
+        if !forward || app.library.connection != Connection::Online {
+            self.advance_page = None;
+            return;
+        }
+        let tab = app.library.tab;
+        let page = app.library.page;
+        let pages = kstack_core::ui::library::page_count(&app.library);
+        if page + 2 >= pages {
+            self.next_feed(app, tab);
+        }
+        if stayed_on_page && page + 1 == pages && app.library.loading_posts[tab as usize] {
+            self.advance_page = Some((tab, page));
+        } else {
+            self.advance_page = None;
         }
     }
 
-    fn apply_feed(&mut self, app: &mut App, tab: Tab, feed: Feed) {
+    fn next_feed(&mut self, app: &mut App, tab: Tab) {
+        let i = tab as usize;
+        if self.signed_in
+            && (tab != Tab::Inbox || self.deferred.is_none())
+            && let Some(cursor) = self.feeds[i].cursor.clone()
+            && self.queue_feed(tab, Some(cursor), app.library.settings.hide_media)
+        {
+            app.library.loading_posts[i] = true;
+        }
+    }
+
+    fn apply_feed(&mut self, app: &mut App, tab: Tab, mut feed: Feed) {
+        if tab == Tab::History {
+            for row in &app.library.lists[Tab::History as usize] {
+                if app
+                    .state
+                    .posts
+                    .get(&row.id)
+                    .is_some_and(|post| post.opened_at != 0 && post.opened_at == row.opened_at)
+                {
+                    feed.remember_open(row.clone());
+                }
+            }
+            feed.items
+                .sort_by_key(|item| std::cmp::Reverse(item.opened_at));
+        }
+        app.library.more_posts[tab as usize] = feed.cursor.is_some();
         app.library.lists[tab as usize] = feed.items.clone();
         for item in &mut app.library.lists[tab as usize] {
             if let Some(state) = app.state.posts.get(&item.id) {
@@ -540,7 +592,9 @@ impl Live {
                 }
             }
         }
-        app.library.new_count = 0;
+        if tab == Tab::Inbox {
+            app.library.new_count = 0;
+        }
         if app.library.settings.thumbnails && tab == app.library.tab {
             let start = app.library.page * 5;
             let covers = app.library.lists[tab as usize]
@@ -565,9 +619,18 @@ impl Live {
         }
     }
 
-    fn request_feeds(&self, hide_media: bool) {
+    fn queue_feed(&mut self, tab: Tab, cursor: Option<String>, hide_media: bool) -> bool {
+        let pending = &mut self.feed_pending[tab as usize];
+        if *pending || self.jobs.send(Job::Feed(tab, cursor, hide_media)).is_err() {
+            return false;
+        }
+        *pending = true;
+        true
+    }
+
+    fn request_feeds(&mut self, hide_media: bool) {
         for tab in Tab::ALL {
-            let _ = self.jobs.send(Job::Feed(tab, None, hide_media));
+            self.queue_feed(tab, None, hide_media);
         }
     }
 
@@ -610,6 +673,17 @@ impl Live {
         }
         while let Ok(result) = self.done.try_recv() {
             changed = true;
+            if let Done::Feed(tab, _, response) = &result {
+                self.feed_pending[*tab as usize] = false;
+                app.library.loading_posts[*tab as usize] = false;
+                if response.is_err()
+                    && self
+                        .advance_page
+                        .is_some_and(|(pending, _)| pending == *tab)
+                {
+                    self.advance_page = None;
+                }
+            }
             match result {
                 Done::Session(Ok(true)) | Done::SignedIn(Ok(())) => {
                     self.signed_in = true;
@@ -664,6 +738,30 @@ impl Live {
                     } else {
                         self.apply_feed(app, tab, merged);
                     }
+                    if append
+                        && let Some((pending, page)) = self.advance_page
+                        && pending == tab
+                    {
+                        self.advance_page = None;
+                        if app.library.tab == tab
+                            && app.library.page == page
+                            && app.library.menu.is_none()
+                            && !app.library.settings_open
+                            && app.reader.is_none()
+                            && !self.showing_auth()
+                            && page + 1 < kstack_core::ui::library::page_count(&app.library)
+                        {
+                            app.library.page += 1;
+                            app.state.page = app.library.page;
+                        }
+                    }
+                    let i = tab as usize;
+                    if !append && tab != Tab::History && !self.warmed_feed[i] {
+                        self.warmed_feed[i] = true;
+                        if self.feeds[i].items.len() < 25 {
+                            self.next_feed(app, tab);
+                        }
+                    }
                     if tab == Tab::Saved && !append {
                         self.auto_download(app);
                     }
@@ -672,7 +770,9 @@ impl Live {
                     self.signed_in = false;
                     self.open_auth();
                 }
-                Done::Feed(Tab::Inbox, _, Err(_)) => app.library.connection = Connection::Offline,
+                Done::Feed(Tab::Inbox, false, Err(_)) => {
+                    app.library.connection = Connection::Offline
+                }
                 Done::Feed(_, _, Err(_)) => {}
                 Done::Article(id, _, Err(error)) if error.starts_with("HTTP 401") => {
                     self.pending.remove(&id);
@@ -772,7 +872,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 let route = match tab {
                     Tab::Inbox => "inbox/top?inboxType=inbox&surface=inbox_all&limit=20",
                     Tab::Saved => "reader/saved?filter=all",
-                    Tab::History => "reader/posts?inboxType=history&limit=20",
+                    Tab::History => "reader/posts?inboxType=seen&limit=20",
                 };
                 let route = if let Some(cursor) = cursor.as_ref() {
                     format!(

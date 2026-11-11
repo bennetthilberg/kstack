@@ -2,6 +2,7 @@ use crate::model::{ListItem, Tab};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Feed {
@@ -52,7 +53,12 @@ impl Feed {
             if !used.insert(id) {
                 continue;
             }
-            let value = |keys: &[&str]| field(post, keys).or_else(|| field(entry, keys));
+            let inbox = post.get("inboxItem").unwrap_or(&Value::Null);
+            let value = |keys: &[&str]| {
+                field(post, keys)
+                    .or_else(|| field(entry, keys))
+                    .or_else(|| field(inbox, keys))
+            };
             let string = |keys: &[&str]| value(keys).and_then(Value::as_str).unwrap_or_default();
             let kind = string(&["postType", "type"]);
             let words = value(&["wordcount", "word_count"])
@@ -70,29 +76,41 @@ impl Feed {
                 continue;
             }
             let publication = value(&["publication_id", "publicationId"])
-                .and_then(Value::as_u64)
+                .and_then(number)
                 .and_then(|id| publications.get(&id).copied())
-                .or_else(|| post.get("publication"));
+                .or_else(|| field(entry, &["publication"]))
+                .or_else(|| field(post, &["publication"]));
+            let author = [post, entry, inbox]
+                .into_iter()
+                .flat_map(|row| {
+                    ["publishedBylines", "published_bylines", "authors", "author"]
+                        .map(|key| byline(&row[key]))
+                })
+                .find(|name| !name.is_empty())
+                .or_else(|| {
+                    publication
+                        .and_then(|pub_| text(&pub_["author_name"]))
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
             let publication = publication
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .or_else(|| value(&["publisher_name", "publication_name"]).and_then(Value::as_str))
+                .and_then(|p| text(&p["name"]))
+                .or_else(|| value(&["publisher_name", "publication_name"]).and_then(text))
                 .unwrap_or("Substack");
             let timestamp = match tab {
-                Tab::Saved => field(entry, &["saved_at", "savedAt"]).or_else(|| {
+                Tab::Saved => value(&["saved_at", "savedAt"]).or_else(|| {
                     entry
                         .get("context")
                         .and_then(|value| value.get("timestamp"))
                 }),
-                Tab::History => field(entry, &["seen_at", "updated_at", "content_date"]),
+                Tab::History => value(&["seen_at", "updated_at", "content_date"]),
                 Tab::Inbox => field(entry, &["content_date", "inbox_date"])
                     .or_else(|| field(post, &["post_date", "postDate"])),
             }
             .and_then(Value::as_str)
             .unwrap_or_default();
             let (label, day) = date_label(timestamp, tab);
-            let fraction = entry
-                .get("read_progress")
+            let fraction = value(&["read_progress"])
                 .and_then(Value::as_f64)
                 .unwrap_or_default()
                 .clamp(0.0, 1.0) as f32;
@@ -106,8 +124,16 @@ impl Feed {
                 title: string(&["title"]).into(),
                 subtitle: string(&["subtitle", "description"]).into(),
                 publication: publication.into(),
+                author,
                 time: label,
                 day,
+                opened_at: if tab == Tab::History {
+                    OffsetDateTime::parse(timestamp, &Rfc3339)
+                        .map(|date| date.unix_timestamp().max(0) as u64)
+                        .unwrap_or_default()
+                } else {
+                    0
+                },
                 words,
                 fraction,
                 server_fraction: Some(fraction),
@@ -116,8 +142,8 @@ impl Feed {
                     && fraction == 0.0,
                 finished: fraction >= 0.97,
                 saved: tab == Tab::Saved
-                    || field(entry, &["saved_at", "savedAt"]).is_some()
-                    || entry.get("is_saved").and_then(Value::as_bool) == Some(true),
+                    || value(&["saved_at", "savedAt"]).is_some()
+                    || value(&["is_saved"]).and_then(Value::as_bool) == Some(true),
                 cover_url: value(&["cover_image", "cover_photo_url"])
                     .and_then(Value::as_str)
                     .filter(|src| !src.is_empty())
@@ -130,9 +156,9 @@ impl Feed {
                 ..ListItem::default()
             });
         }
-        let cursor = field(response, &["nextCursor", "cursor", "next_cursor"])
-            .and_then(Value::as_str)
-            .filter(|cursor| !cursor.is_empty())
+        let cursor = (response["more"].as_bool() != Some(false))
+            .then(|| field(response, &["nextCursor", "cursor", "next_cursor"]).and_then(text))
+            .flatten()
             .map(str::to_owned);
         Ok(Self { items, cursor })
     }
@@ -141,17 +167,43 @@ impl Feed {
         let mut seen: HashSet<_> = self.items.iter().map(|item| item.id).collect();
         self.items
             .extend(newer.items.into_iter().filter(|item| seen.insert(item.id)));
-        self.cursor = newer.cursor;
+        self.cursor = newer
+            .cursor
+            .filter(|cursor| Some(cursor) != self.cursor.as_ref());
     }
 
     pub fn merge_first(&mut self, first: Self) {
         let first_ids: HashSet<_> = first.items.iter().map(|item| item.id).collect();
         let mut old = std::mem::replace(&mut self.items, first.items);
+        let overlaps = old.iter().any(|item| first_ids.contains(&item.id));
+        old.retain(|item| !first_ids.contains(&item.id));
         if first.cursor.is_some() {
-            old.retain(|item| !first_ids.contains(&item.id));
+            if !overlaps || old.is_empty() || self.cursor.is_none() {
+                self.cursor = first.cursor;
+            }
             self.items.extend(old);
+        } else {
+            self.cursor = None;
         }
-        self.cursor = first.cursor;
+    }
+
+    pub fn remember_open(&mut self, mut item: ListItem) {
+        if let Some(index) = self.items.iter().position(|other| other.id == item.id) {
+            let previous = &self.items[index];
+            if previous.opened_at > item.opened_at {
+                return;
+            }
+            if item.author.is_empty() {
+                item.author.clone_from(&previous.author);
+            }
+            if item.publication.is_empty() || item.publication == "Substack" {
+                item.publication.clone_from(&previous.publication);
+            }
+            self.items.remove(index);
+        }
+        self.items.push(item);
+        self.items
+            .sort_by_key(|item| std::cmp::Reverse(item.opened_at));
     }
 }
 
@@ -162,8 +214,32 @@ fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 }
 
 fn id(value: &Value) -> Option<u64> {
-    field(value, &["post_id", "postId", "id"])
-        .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()))
+    field(value, &["post_id", "postId", "id"]).and_then(number)
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn text(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn byline(value: &Value) -> String {
+    fn name(value: &Value) -> Option<&str> {
+        text(value).or_else(|| field(value, &["name", "author_name"]).and_then(text))
+    }
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .filter_map(name)
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => name(value).unwrap_or_default().to_owned(),
+    }
 }
 
 fn collection(value: Option<&Value>) -> Vec<&Value> {
@@ -175,7 +251,6 @@ fn collection(value: Option<&Value>) -> Vec<&Value> {
 }
 
 fn date_label(timestamp: &str, tab: Tab) -> (String, Option<String>) {
-    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
     let Ok(date) = OffsetDateTime::parse(timestamp, &Rfc3339) else {
         return (
             timestamp.split('T').next().unwrap_or_default().to_owned(),

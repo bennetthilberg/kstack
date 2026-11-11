@@ -88,7 +88,7 @@ fn pages(library: &Library) -> Vec<Vec<Row<'_>>> {
         let label = (library.tab == Tab::History && item.day.as_deref() != day)
             .then_some(item.day.as_deref())
             .flatten();
-        if used + 132 > capacity {
+        if used + 132 + if label.is_some() { 44 } else { 0 } > capacity {
             pages.push(Vec::new());
             used = 0;
         }
@@ -97,15 +97,15 @@ fn pages(library: &Library) -> Vec<Vec<Row<'_>>> {
             current.push(Row::Day(label));
             day = Some(label);
             used += 44;
-            if used + 132 > capacity {
-                pages.push(vec![Row::Day(label)]);
-                used = 44;
-            }
         }
         pages.last_mut().unwrap().push(Row::Post(index, item));
         used += 132;
     }
     pages
+}
+
+pub fn page_count(library: &Library) -> usize {
+    pages(library).len()
 }
 
 pub fn render(
@@ -204,9 +204,9 @@ pub fn render_with_images(
                     y,
                     item,
                     library.reading_speed,
-                    images,
-                    cover,
+                    (images, cover),
                     dim,
+                    library.tab,
                 );
                 layout.add(Rect::new(0, y, WIDTH, 132), Action::Post(*index));
             }
@@ -225,10 +225,21 @@ pub fn render_with_images(
         .len()
         .max(library.page_count_hint[library.tab as usize]);
     let tab_y = painter.frame.logical_height() - 68;
-    if page_count > 1 {
+    let more = library.connection == Connection::Online && library.more_posts[library.tab as usize];
+    let loading = library.loading_posts[library.tab as usize] && page + 1 == pages.len();
+    if page_count > 1 || more || loading {
+        let counter = if loading {
+            "Loading more posts…".to_owned()
+        } else {
+            format!(
+                "{} of {page_count}{}",
+                page + 1,
+                if more { "+" } else { "" }
+            )
+        };
         painter.center(
             Rect::new(0, tab_y - 24, WIDTH, 24),
-            &format!("{} of {page_count}", page + 1),
+            &counter,
             14,
             400,
             SECONDARY,
@@ -350,14 +361,14 @@ fn title_lines(p: &mut Painter<'_>, text: &str, style: Style, width: i32) -> Vec
     ]
 }
 
-pub fn article_row(
+fn article_row(
     p: &mut Painter<'_>,
     y: i32,
     item: &ListItem,
     speed: u32,
-    thumbnails: Option<&Bitmap>,
-    cover: Option<&Bitmap>,
+    (thumbnails, cover): (Option<&Bitmap>, Option<&Bitmap>),
     dim: bool,
+    tab: Tab,
 ) {
     let thumb = item
         .thumbnail
@@ -391,16 +402,14 @@ pub fn article_row(
         if dim { SECONDARY } else { INK },
     );
     p.frame.set_clip(Some(Rect::new(32, top, width, 20)));
-    let publication = p.label(
-        meta_x,
-        top,
-        &item.publication,
-        meta.size,
-        meta.weight,
-        meta.color,
-    );
+    let byline = if tab != Tab::Inbox && !item.author.is_empty() {
+        &item.author
+    } else {
+        &item.publication
+    };
+    let byline_width = p.label(meta_x, top, byline, meta.size, meta.weight, meta.color);
     p.label(
-        meta_x + publication + 6,
+        meta_x + byline_width + 6,
         top,
         &format!("·  {}", item.time),
         15,
