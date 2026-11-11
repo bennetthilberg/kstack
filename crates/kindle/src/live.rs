@@ -53,6 +53,7 @@ enum Job {
     Flush,
     Comments(u64, Option<String>),
     Thumbnails(Vec<String>),
+    Photo(String),
     Follow(String),
     Expiry,
 }
@@ -72,11 +73,23 @@ enum Done {
 
 enum Background {
     Thumbnail(String),
-    Photos {
+    Photo(String),
+    DownloadPhotos {
         id: u64,
         urls: VecDeque<String>,
         complete: bool,
     },
+}
+
+struct OpenRequest {
+    id: u64,
+    online: bool,
+    refresh_preview: bool,
+}
+
+struct Opening {
+    id: u64,
+    since: Instant,
 }
 
 enum Panel {
@@ -96,6 +109,7 @@ struct DownloadBatch {
 
 pub struct Live {
     jobs: Sender<Job>,
+    cache: Sender<OpenRequest>,
     done: Receiver<Done>,
     auth: Option<Auth>,
     hits: Vec<(Rect, Action)>,
@@ -104,12 +118,14 @@ pub struct Live {
     feed_pending: [bool; 3],
     warmed_feed: [bool; 3],
     advance_page: Option<(Tab, usize)>,
-    pending: HashSet<u64>,
+    pending_downloads: HashSet<u64>,
+    pending_opens: HashSet<u64>,
     deferred: Option<Feed>,
     first_draw: Instant,
     touched: bool,
     signed_in: bool,
-    open: Option<u64>,
+    startup_reads: Option<Queue>,
+    open: Option<Opening>,
     comments: Option<Comments>,
     comment_layout: Option<comments::Layout>,
     panel: Option<Panel>,
@@ -123,10 +139,24 @@ impl Live {
     pub fn new(app: &mut App) -> Self {
         let (jobs, incoming) = mpsc::channel();
         let (outgoing, done) = mpsc::channel();
+        let (cache, cached_requests) = mpsc::channel();
+        let cache_jobs = jobs.clone();
+        let cache_done = outgoing.clone();
+        thread::spawn(move || cache_worker(cached_requests, cache_jobs, cache_done));
         thread::spawn(move || worker(incoming, outgoing));
-        let feeds: [Feed; 3] = std::array::from_fn(|index| {
+        let feeds = std::array::from_fn(|index| {
             store::read(&feed_path(Tab::ALL[index])).unwrap_or_default()
         });
+        Self::with_workers(app, jobs, cache, done, feeds)
+    }
+
+    fn with_workers(
+        app: &mut App,
+        jobs: Sender<Job>,
+        cache: Sender<OpenRequest>,
+        done: Receiver<Done>,
+        feeds: [Feed; 3],
+    ) -> Self {
         app.library = Library {
             lists: std::array::from_fn(|index| feeds[index].items.clone()),
             more_posts: std::array::from_fn(|index| feeds[index].cursor.is_some()),
@@ -134,7 +164,7 @@ impl Live {
             page: app.state.page,
             settings: app.state.settings.clone(),
             reading_speed: app.state.wpm,
-            ..Library::default()
+            ..std::mem::take(&mut app.library)
         };
         app.images.clear();
         app.articles.clear();
@@ -143,6 +173,7 @@ impl Live {
         let open = app.state.current;
         let mut live = Self {
             jobs,
+            cache,
             done,
             auth: None,
             hits: Vec::new(),
@@ -151,12 +182,14 @@ impl Live {
             feed_pending: [false; 3],
             warmed_feed: [false; 3],
             advance_page: None,
-            pending: HashSet::new(),
+            pending_downloads: HashSet::new(),
+            pending_opens: HashSet::new(),
             deferred: None,
             first_draw: Instant::now(),
             touched: false,
             signed_in: false,
-            open,
+            startup_reads: Some(Queue::default()),
+            open: None,
             comments: None,
             comment_layout: None,
             panel: None,
@@ -166,7 +199,7 @@ impl Live {
             link_from: None,
         };
         if let Some(id) = open {
-            live.fetch(id, false, true, false);
+            live.open(id, app.library.connection == Connection::Online, false);
         }
         live
     }
@@ -265,7 +298,10 @@ impl Live {
                         self.panel = None;
                     }
                     Panel::ConfirmClear
-                        if position.1 > 216 && position.1 < 288 && self.pending.is_empty() =>
+                        if position.1 > 216
+                            && position.1 < 288
+                            && self.pending_downloads.is_empty()
+                            && self.pending_opens.is_empty() =>
                     {
                         for dir in ["posts", "img"] {
                             let _ = std::fs::remove_dir_all(Path::new(BASE).join("data").join(dir));
@@ -373,20 +409,15 @@ impl Live {
             Effect::Diagnostics => self.panel = Some(Panel::Diagnostics(0)),
             Effect::SignIn => self.open_auth(),
             Effect::Setting(6) if !app.state.settings.sync_read_state => {
+                if let Some(pending) = &mut self.startup_reads {
+                    pending.0.clear();
+                }
                 let _ = self.jobs.send(Job::StopReadSync);
             }
             Effect::Setting(4) => self.panel = Some(Panel::Storage),
             Effect::Open(id) => {
-                self.open = Some(id);
-                if app.library.connection != Connection::Online && !post_path(id).is_file() {
-                    return;
-                }
-                self.fetch(
-                    id,
-                    false,
-                    true,
-                    app.library.connection == Connection::Online,
-                );
+                let online = app.library.connection == Connection::Online;
+                self.open(id, online, online);
             }
             Effect::Refresh => {
                 if app.library.connection == Connection::WifiOff {
@@ -425,9 +456,8 @@ impl Live {
                         item.downloaded = false;
                     }
                 } else {
-                    self.fetch(
+                    self.download(
                         id,
-                        true,
                         app.library.settings.download_images,
                         app.library.connection == Connection::Online,
                     );
@@ -463,6 +493,14 @@ impl Live {
         }
     }
 
+    fn read_change(&mut self, id: u64, change: Change) {
+        if self.signed_in {
+            self.change(id, change);
+        } else if let Some(pending) = &mut self.startup_reads {
+            pending.push(id, change);
+        }
+    }
+
     pub fn reading(&mut self, app: &App, old: Option<(u64, usize)>, current: Option<(u64, usize)>) {
         if let Some((id, _)) = current
             && old.is_none_or(|(previous, _)| previous != id)
@@ -473,7 +511,10 @@ impl Live {
             self.feeds[Tab::History as usize].remember_open(row.clone());
             let _ = store::write(&feed_path(Tab::History), &self.feeds[Tab::History as usize]);
         }
-        if old == current || !app.state.settings.sync_read_state || !self.signed_in {
+        if old == current
+            || !app.state.settings.sync_read_state
+            || (!self.signed_in && self.startup_reads.is_none())
+        {
             return;
         }
         if let Some((id, _)) = old {
@@ -484,17 +525,17 @@ impl Live {
             if (left || due)
                 && let Some(post) = app.state.posts.get(&id)
             {
-                self.change(id, Change::Position(post.fraction));
+                self.read_change(id, Change::Position(post.fraction));
                 self.last_progress = Some((id, Instant::now()));
                 if post.finished {
-                    self.change(id, Change::Seen);
+                    self.read_change(id, Change::Seen);
                 }
             }
         }
         if let Some((id, _)) = current
             && old.is_none_or(|(previous, _)| previous != id)
         {
-            self.change(id, Change::Seen);
+            self.read_change(id, Change::Seen);
         }
     }
 
@@ -528,7 +569,7 @@ impl Live {
             .filter(|id| {
                 seen.insert(*id)
                     && !app.state.posts.get(id).is_some_and(|post| post.downloaded)
-                    && !self.pending.contains(id)
+                    && !self.pending_downloads.contains(id)
             })
             .collect();
         if waiting.is_empty() {
@@ -563,9 +604,8 @@ impl Live {
         if let Some(id) = batch.waiting.pop_front() {
             batch.current = Some(id);
             app.library.downloads = Some((batch.finished + 1, batch.total));
-            self.fetch(
+            self.download(
                 id,
-                true,
                 app.library.settings.download_images,
                 app.library.connection == Connection::Online,
             );
@@ -652,11 +692,38 @@ impl Live {
         let _ = store::write(&feed_path(tab), &self.feeds[tab as usize]);
     }
 
-    fn fetch(&mut self, id: u64, download: bool, images: bool, refresh_preview: bool) {
-        if self.pending.insert(id) {
+    fn open(&mut self, id: u64, online: bool, refresh_preview: bool) {
+        if !self.open.as_ref().is_some_and(|open| open.id == id) {
+            self.open = Some(Opening {
+                id,
+                since: Instant::now(),
+            });
+        }
+        if self.pending_opens.insert(id)
+            && self
+                .cache
+                .send(OpenRequest {
+                    id,
+                    online,
+                    refresh_preview,
+                })
+                .is_err()
+        {
+            self.pending_opens.remove(&id);
+            self.open = None;
+        }
+    }
+
+    pub fn cancel_open(&mut self, app: &mut App) {
+        self.open = None;
+        app.library.opening_post = false;
+    }
+
+    fn download(&mut self, id: u64, images: bool, refresh_preview: bool) {
+        if self.pending_downloads.insert(id) {
             let _ = self.jobs.send(Job::Article {
                 id,
-                download,
+                download: true,
                 images,
                 refresh_preview,
             });
@@ -717,6 +784,19 @@ impl Live {
         }
         while let Ok(result) = self.done.try_recv() {
             changed = true;
+            // A cached article can open before the server checks the stored
+            // session. Only send these reads if that same session still works.
+            if let Done::Session(status) = &result
+                && let Some(pending) = self.startup_reads.take()
+            {
+                if matches!(status, Ok(true)) && app.state.settings.sync_read_state {
+                    for entry in pending.0 {
+                        let _ = self.jobs.send(Job::Change(entry.id, entry.change));
+                    }
+                } else {
+                    self.last_progress = None;
+                }
+            }
             if let Done::Feed(tab, _, response) = &result {
                 self.feed_pending[*tab as usize] = false;
                 app.library.loading_posts[*tab as usize] = false;
@@ -822,16 +902,24 @@ impl Live {
                     }
                 }
                 Done::Feed(_, _, Err(_)) => {}
-                Done::Article(id, _, Err(error)) if error.starts_with("HTTP 401") => {
-                    self.pending.remove(&id);
+                Done::Article(id, download, Err(error)) if error.starts_with("HTTP 401") => {
+                    if download {
+                        self.pending_downloads.remove(&id);
+                    } else {
+                        self.pending_opens.remove(&id);
+                        self.open.take_if(|open| open.id == id);
+                    }
                     self.batch = None;
                     app.library.downloads = None;
                     self.signed_in = false;
                     self.open_auth();
                 }
                 Done::Article(id, download, Ok(article)) => {
+                    if !download {
+                        self.pending_opens.remove(&id);
+                    }
                     app.articles.insert(id, article);
-                    if !download && self.open.take_if(|selected| *selected == id).is_some() {
+                    if !download && self.open.take_if(|open| open.id == id).is_some() {
                         let old = app
                             .reader
                             .as_ref()
@@ -844,18 +932,24 @@ impl Live {
                         self.reading(app, old, current);
                     }
                 }
-                Done::Article(id, _, Err(_)) => {
-                    self.pending.remove(&id);
-                    if app.library.connection != Connection::WifiOff {
+                Done::Article(id, download, Err(_)) => {
+                    let requested = if download {
+                        self.pending_downloads.remove(&id);
+                        self.advance_batch(app, Some(id));
+                        true
+                    } else {
+                        self.pending_opens.remove(&id);
+                        self.open.take_if(|open| open.id == id).is_some()
+                    };
+                    if requested && app.library.connection != Connection::WifiOff {
                         app.library.connection = Connection::Offline;
                     }
-                    self.advance_batch(app, Some(id));
                 }
                 Done::Image(src, image) => {
                     app.images.insert(src, image);
                 }
                 Done::Download(id, download) => {
-                    self.pending.remove(&id);
+                    self.pending_downloads.remove(&id);
                     if download {
                         app.state.posts.entry(id).or_default().downloaded = true;
                         for item in app
@@ -907,7 +1001,107 @@ impl Live {
                 }
             }
         }
+        let opening = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.since.elapsed() >= Duration::from_millis(250));
+        if app.library.opening_post != opening {
+            app.library.opening_post = opening;
+            changed = true;
+        }
         changed
+    }
+}
+
+// Disk reads get their own lane so a slow feed or image request cannot hold
+// up an article already on the Kindle. Check for new opens between photos.
+fn cache_worker(requests: Receiver<OpenRequest>, jobs: Sender<Job>, done: Sender<Done>) {
+    let mut photos = VecDeque::<(String, bool)>::new();
+    loop {
+        let request = match requests.try_recv() {
+            Ok(request) => request,
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                if let Some((url, online)) = photos.pop_front() {
+                    if let Some(image) = cached_picture(&picture_path(&url, false)) {
+                        if done.send(Done::Image(url, image)).is_err() {
+                            break;
+                        }
+                    } else if online {
+                        let _ = jobs.send(Job::Photo(url));
+                    }
+                    continue;
+                }
+                let Ok(request) = requests.recv() else { break };
+                request
+            }
+        };
+        let OpenRequest {
+            id,
+            online,
+            refresh_preview,
+        } = request;
+        match store::read::<Article>(&post_path(id)) {
+            Ok(article) if !refresh_preview || !article.is_preview() => {
+                for url in photo_urls(&article, 12).into_iter().rev() {
+                    photos.retain(|(queued, _)| queued != &url);
+                    photos.push_front((url, online));
+                }
+                if done.send(Done::Article(id, false, Ok(article))).is_err() {
+                    break;
+                }
+            }
+            _ if online => {
+                if jobs
+                    .send(Job::Article {
+                        id,
+                        download: false,
+                        images: true,
+                        refresh_preview,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            _ => {
+                if done
+                    .send(Done::Article(
+                        id,
+                        false,
+                        Err("This post is not on the Kindle.".into()),
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn photo_urls(article: &Article, limit: usize) -> Vec<String> {
+    article
+        .cover
+        .iter()
+        .chain(article.blocks.iter().filter_map(|block| {
+            if let Block::Image(image) = block {
+                Some(image)
+            } else {
+                None
+            }
+        }))
+        .take(limit)
+        .map(|photo| photo.src.clone())
+        .collect()
+}
+
+fn queue_photo(background: &mut VecDeque<Background>, url: String) {
+    if !background
+        .iter()
+        .any(|task| matches!(task, Background::Photo(queued) if queued == &url))
+    {
+        background.push_front(Background::Photo(url));
     }
 }
 
@@ -977,37 +1171,36 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                         continue;
                     }
                 };
-                let urls = article
-                    .cover
-                    .iter()
-                    .chain(article.blocks.iter().filter_map(|block| {
-                        if let Block::Image(image) = block {
-                            Some(image)
-                        } else {
-                            None
-                        }
-                    }))
-                    .take(if !images {
+                let urls = photo_urls(
+                    &article,
+                    if !images {
                         0
                     } else if download {
                         usize::MAX
                     } else {
                         12
-                    })
-                    .map(|photo| photo.src.clone())
-                    .collect::<VecDeque<_>>();
+                    },
+                )
+                .into_iter();
                 if done.send(Done::Article(id, download, Ok(article))).is_err() {
                     break;
                 }
+                if !download {
+                    for url in urls.rev() {
+                        queue_photo(&mut background, url);
+                    }
+                    continue;
+                }
+                let urls = urls.collect::<VecDeque<_>>();
                 if !urls.is_empty() {
-                    background.push_front(Background::Photos {
+                    background.push_front(Background::DownloadPhotos {
                         id,
                         urls,
-                        complete: download,
+                        complete: true,
                     });
                     continue;
                 }
-                Done::Download(id, download)
+                Done::Download(id, true)
             }
             Job::Send(email) => Done::Sent(client.request_code(&email)),
             Job::Complete(email, code) => Done::SignedIn(client.complete_code(&email, &code)),
@@ -1090,6 +1283,10 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 }
                 continue;
             }
+            Job::Photo(url) => {
+                queue_photo(&mut background, url);
+                continue;
+            }
             Job::Comments(id, host) => {
                 let result = host.and_then(|host| client.public_json(
                     &format!("https://{host}/api/v1/post/{id}/comments?all_comments=true&sort=best_first")).ok())
@@ -1141,7 +1338,9 @@ fn fetch_background(
             done.send(Done::Image(format!("thumb:{url}"), image))
                 .is_ok()
         }),
-        Background::Photos {
+        Background::Photo(url) => picture(client, &url, false)
+            .is_none_or(|image| done.send(Done::Image(url, image)).is_ok()),
+        Background::DownloadPhotos {
             id,
             mut urls,
             mut complete,
@@ -1158,7 +1357,7 @@ fn fetch_background(
             if urls.is_empty() {
                 done.send(Done::Download(id, complete)).is_ok()
             } else {
-                background.push_front(Background::Photos { id, urls, complete });
+                background.push_front(Background::DownloadPhotos { id, urls, complete });
                 true
             }
         }
@@ -1448,19 +1647,25 @@ fn prune_images() {
     }
 }
 
-fn picture(client: &mut Client, src: &str, thumb: bool) -> Option<Bitmap> {
+fn picture_path(src: &str, thumb: bool) -> PathBuf {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     src.hash(&mut hash);
     let folder = Path::new(BASE).join(if thumb { "data/thumb" } else { "data/img" });
-    let path = folder.join(format!("{:016x}.png", hash.finish()));
-    if let Some(bitmap) = std::fs::read(&path)
-        .ok()
-        .and_then(|data| Bitmap::png(&data).ok())
-    {
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
-            let _ = file.set_modified(std::time::SystemTime::now());
-        }
+    folder.join(format!("{:016x}.png", hash.finish()))
+}
+
+fn cached_picture(path: &Path) -> Option<Bitmap> {
+    let bitmap = Bitmap::png(&std::fs::read(path).ok()?).ok()?;
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+    Some(bitmap)
+}
+
+fn picture(client: &mut Client, src: &str, thumb: bool) -> Option<Bitmap> {
+    let path = picture_path(src, thumb);
+    if let Some(bitmap) = cached_picture(&path) {
         return Some(bitmap);
     }
     let url = if src.starts_with("https://substack-post-media.s3.amazonaws.com/") {
@@ -1519,7 +1724,7 @@ fn picture(client: &mut Client, src: &str, thumb: bool) -> Option<Bitmap> {
     }
     let mut frame = Frame::new(width, height);
     frame.pixels = pixels;
-    if std::fs::create_dir_all(folder).is_ok() {
+    if std::fs::create_dir_all(path.parent()?).is_ok() {
         let temp = path.with_extension("tmp.png");
         if frame.save_png(&temp).is_ok() {
             let _ = std::fs::rename(temp, path);
@@ -1646,4 +1851,73 @@ fn serve(server: Server, pin: u16, jobs: Sender<Job>, stopping: Arc<AtomicBool>)
         let _ = request.respond(response);
     }
     stopping.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kstack_core::{demo, model::ListItem, store::State};
+
+    #[test]
+    fn early_reads_wait_for_the_existing_session() {
+        for (status, disable, expected) in [
+            (Ok(true), false, true),
+            (Ok(false), false, false),
+            (Err("Offline.".into()), false, false),
+            (Ok(true), true, false),
+        ] {
+            let (jobs, sent) = mpsc::channel();
+            let (cache, _requests) = mpsc::channel();
+            let (finished, done) = mpsc::channel();
+            let mut app = App::new(Library::default(), State::default(), 632, 842);
+            app.state.settings.sync_read_state = true;
+            let mut feeds = [Feed::default(), Feed::default(), Feed::default()];
+            feeds[0].items.push(ListItem {
+                id: 42,
+                ..ListItem::default()
+            });
+            let mut live = Live::with_workers(&mut app, jobs, cache, done, feeds);
+            assert!(matches!(sent.try_recv(), Ok(Job::Start)));
+
+            live.reading(&app, None, Some((42, 0)));
+            assert!(matches!(sent.try_recv(), Err(TryRecvError::Empty)));
+            if disable {
+                app.state.settings.sync_read_state = false;
+                live.effect(&mut app, &Effect::Setting(6));
+                assert!(matches!(sent.try_recv(), Ok(Job::StopReadSync)));
+                app.state.settings.sync_read_state = true;
+            }
+
+            finished.send(Done::Session(status)).unwrap();
+            live.poll(&mut app);
+            let jobs: Vec<_> = sent.try_iter().collect();
+            if expected {
+                assert!(matches!(jobs.first(), Some(Job::Change(42, Change::Seen))));
+                assert!(jobs.iter().any(|job| matches!(job, Job::Flush)));
+            } else {
+                assert!(!jobs.iter().any(|job| matches!(job, Job::Change(..))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_post_does_not_interrupt_navigation() {
+        let (jobs, _sent) = mpsc::channel();
+        let (cache, requests) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let mut app = App::new(Library::default(), State::default(), 632, 842);
+        let feeds = std::array::from_fn(|_| Feed::default());
+        let mut live = Live::with_workers(&mut app, jobs, cache, done, feeds);
+        live.open(2, true, true);
+        assert_eq!(requests.try_recv().unwrap().id, 2);
+        live.cancel_open(&mut app);
+        app.library.tab = Tab::Saved;
+        finished
+            .send(Done::Article(2, false, Ok(demo::article("article"))))
+            .unwrap();
+        live.poll(&mut app);
+        assert_eq!(app.library.tab, Tab::Saved);
+        assert!(app.reader.is_none());
+        assert!(!app.library.opening_post);
+    }
 }

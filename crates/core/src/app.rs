@@ -175,9 +175,8 @@ impl App {
             Layout::Library(layout) => layout.hits.iter().rev().find_map(|(rect, action)| {
                 (rect.contains(x, y) && !matches!(action, library::Action::Close)).then_some(*rect)
             }),
-            Layout::Reader(layout) => layout.hits.iter().rev().find_map(|(rect, action)| {
-                (rect.contains(x, y) && rect.h <= 72 && !matches!(action, reader::Action::Scrub))
-                    .then_some(*rect)
+            Layout::Reader(layout) => layout.hit_at(x, y).and_then(|(rect, action)| {
+                (rect.h <= 72 && !matches!(action, reader::Action::Scrub)).then_some(*rect)
             }),
         }
     }

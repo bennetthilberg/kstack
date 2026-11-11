@@ -56,6 +56,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
         ],
         Path::new("/mnt/us/kstack/data/font-faces.json"),
     );
+    update_status(&mut app);
     let mut live = if online {
         Some(Live::new(&mut app))
     } else {
@@ -71,7 +72,6 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     input.grab(true)?;
     let mut night = app.driver_dark && app.state.reading.dark;
     fb.night(night)?;
-    update_status(&mut app);
     cover.show()?;
     refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
     eprintln!(
@@ -211,6 +211,10 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 if !auth && let Some(live) = live.as_mut() {
                     if timings && matches!(effect, Effect::Open(_)) {
                         opening = Some(started);
+                    }
+                    if !matches!(effect, Effect::Open(_)) {
+                        live.cancel_open(&mut app);
+                        opening = None;
                     }
                     live.effect(&mut app, &effect);
                     let (dx, dy) = (end.0 - start.0, end.1 - start.1);

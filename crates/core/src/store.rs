@@ -57,8 +57,11 @@ pub fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = std::path::PathBuf::from(temporary);
-    let mut file = fs::File::create(&temporary)?;
+    // JSON emits small fragments. Buffer them before writing to Kindle USB
+    // storage, where each write crosses the filesystem process.
+    let mut file = io::BufWriter::new(fs::File::create(&temporary)?);
     serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
     io::Write::flush(&mut file)?;
+    drop(file);
     fs::rename(&temporary, path)
 }

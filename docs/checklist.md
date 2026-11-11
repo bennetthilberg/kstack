@@ -34,8 +34,8 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 - [ ] Turn pages with taps and swipes in both directions. Do the tap zones work as you expect? Does the screen flash about as often as you want?
 - [x] Opened and closed an image on the Kindle. The page matched afterward.
 - [x] Changed font size in `Aa` on the Kindle. The simulator also checks that the same reading position survives reflow.
-- [x] Opened and closed a footnote in the simulator. The page matched afterward.
-- [ ] Check that the footnote number is easy to tap on the Kindle.
+- [x] Tapped beside a footnote number on the Kindle. The note opened, and closing it restored the same page.
+- [ ] Try footnotes in a post you read. Are the numbers easy to tap?
 - [ ] Quit partway through an article and reopen the test. Does the same page return?
 
 ## Live reader and package
@@ -47,4 +47,8 @@ Open `kstack` in the Library. Use the laptop sign-in page on the Kindle if Subst
 - [x] Started with Wi-Fi off and tapped the banner. The Kindle reconnected and refreshed the signed-in Inbox.
 - [x] Opened Comments and a reply thread on the Kindle.
 - [x] Opened a paid post the account could already read. Reached page nine of nine and reopened it offline at the same spot.
+- [x] Opened a picture in a cached paid post with Wi-Fi off. Closing the picture brought back the same page.
+- [x] Timed the same cached post on both versions. It opened in about 0.12 seconds on 0.1.2, down from 8 seconds on 0.1.1.
+- [x] Opened a post that was not on the Kindle. The list showed “Opening post…” while it loaded.
+- [ ] Open a post you have already read right after starting kstack. Does it feel quick while the lists refresh?
 - [ ] Use the packaged reader for one day. Note any slow page turns, visible traces, missed taps, or places where you lose your position.

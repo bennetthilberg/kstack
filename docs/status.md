@@ -18,6 +18,8 @@ The new Library handoff submitted the first fixture frame in 2.2 to 3.3 seconds,
 
 The Kindle timing run measured 20–28 ms for forward article turns, 29–40 ms for back turns, 44–54 ms for list turns, and 66 ms to change font size. The full paid post took 489 ms from the worker handing the response to the reader until the first frame was submitted. The app peaked near 20 MB of resident memory in the fixture run. The binary is about 8.4 MB.
 
+In 0.1.2, a post on the Kindle can open while the lists refresh. kstack also groups its writes when it saves History and other local data. The same cached post took a median of 116 ms from tap release to the first reading frame, down from 8,033 ms on 0.1.1. Each version ran three times on the same Kindle just after startup.
+
 These times stop when the display driver gets the frame. They do not measure when the ink has settled. To record timings for a new fixture run, set `KSTACK_TIMINGS=1` when launching `/mnt/us/kstack/launch.sh --reader`.
 
 The live reader, fixture reader, and display test all stayed open after the Kindle's Library runner launched them. Exit in the live reader and display test returned to Home with the status bar.
@@ -27,6 +29,8 @@ After starting with Wi-Fi off, tapping the banner turned it back on. kstack wait
 On the Paperwhite, the live sign-in QR code decoded from the framebuffer on repeated launches and after sleep and wake. The live reader, fixture reader, and display test kept every pixel through stock redraws. A forced stop of the fixture reader removed the cover and returned to Home.
 
 Normal reading margins now leave about 3% of the screen width on each side. The Kindle test checked the text on an article page, and the gear in the main menu opened Settings.
+
+A tap beside a footnote number now opens the note. The Kindle test tapped outside the number and checked that closing the note brought back the same page.
 
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 

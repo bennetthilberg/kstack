@@ -227,8 +227,10 @@ pub fn render_with_images(
     let tab_y = painter.frame.logical_height() - 68;
     let more = library.connection == Connection::Online && library.more_posts[library.tab as usize];
     let loading = library.loading_posts[library.tab as usize] && page + 1 == pages.len();
-    if page_count > 1 || more || loading {
-        let counter = if loading {
+    if page_count > 1 || more || loading || library.opening_post {
+        let counter = if library.opening_post {
+            "Opening post…".to_owned()
+        } else if loading {
             "Loading more posts…".to_owned()
         } else {
             format!(

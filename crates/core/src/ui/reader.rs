@@ -74,11 +74,34 @@ pub struct Layout {
 
 impl Layout {
     pub fn at(&self, x: i32, y: i32) -> Option<&Action> {
+        self.hit_at(x, y).map(|(_, action)| action)
+    }
+
+    pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<&(Rect, Action)> {
+        let exact = self.hits.iter().rev().find(|(rect, _)| rect.contains(x, y));
+        if exact.is_some_and(|(_, action)| {
+            !matches!(action, Action::Next | Action::Previous | Action::Bars)
+        }) {
+            return exact;
+        }
+        // The mark stays small on the page, but its touch target is as large
+        // as a button. Exact links and controls still get first choice.
         self.hits
             .iter()
-            .rev()
-            .find(|(rect, _)| rect.contains(x, y))
-            .map(|(_, action)| action)
+            .filter(|(rect, action)| {
+                if !matches!(action, Action::Footnote(_)) {
+                    return false;
+                }
+                let w = rect.w.max(52);
+                let h = rect.h.max(52);
+                Rect::new(rect.x - (w - rect.w) / 2, rect.y - (h - rect.h) / 2, w, h).contains(x, y)
+            })
+            .min_by_key(|(rect, _)| {
+                let dx = x - (rect.x + rect.w / 2);
+                let dy = y - (rect.y + rect.h / 2);
+                dx * dx + dy * dy
+            })
+            .or(exact)
     }
 
     fn add(&mut self, rect: Rect, action: Action) {

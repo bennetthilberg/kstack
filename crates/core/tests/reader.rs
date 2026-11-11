@@ -2,7 +2,7 @@ use kstack_core::{
     DESIGN_HEIGHT, DESIGN_WIDTH,
     content::{self, Article, Block},
     demo,
-    gfx::Frame,
+    gfx::{Frame, Rect},
     paginate::{self, Item, Position, Reading},
     store::{self, State},
     text::Fonts,
@@ -125,7 +125,10 @@ fn a_footnote_closes_to_the_same_reading_page() {
             .iter()
             .find(|(_, action)| *action == Action::Footnote(1))
         {
-            note = Some((hit.x + hit.w / 2, hit.y + hit.h / 2));
+            let tap = (hit.x + hit.w + 9, hit.y + hit.h / 2);
+            assert!(!hit.contains(tap.0, tap.1));
+            assert_eq!(layout.at(tap.0, tap.1), Some(&Action::Footnote(1)));
+            note = Some(tap);
             break;
         }
         app.turn(true);
@@ -142,6 +145,21 @@ fn a_footnote_closes_to_the_same_reading_page() {
     app.gesture((30, 30), (30, 30), Duration::from_millis(80));
     app.render();
     assert_eq!(app.frame.pixels, before);
+}
+
+#[test]
+fn a_link_next_to_a_footnote_keeps_its_own_target() {
+    let link = Action::Link("https://example.com".into());
+    let layout = reader::Layout {
+        hits: vec![
+            (Rect::new(0, 0, 632, 840), Action::Next),
+            (Rect::new(105, 100, 10, 30), Action::Footnote(1)),
+            (Rect::new(122, 100, 60, 30), link.clone()),
+        ],
+    };
+    assert_eq!(layout.at(120, 118), Some(&Action::Footnote(1)));
+    assert_eq!(layout.at(127, 118), Some(&link));
+    assert_eq!(layout.at(160, 145), Some(&Action::Next));
 }
 
 #[test]
