@@ -3,3 +3,9 @@ name = "kstack-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+swash = "0.2.10"

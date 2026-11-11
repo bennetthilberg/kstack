@@ -15,3 +15,7 @@ The Kindle reached Substack and Substack accepted the email request. No code or 
 ## Reader samples
 
 The local fixtures contain 39 posts from 14 publications and comment threads with 7 and 597 comments. They cover code, math, pull quotes, paid previews, and posts over 10,000 words. Every sampled post has a cover image in the API response. The reader still needs a test case with no cover image.
+
+## Library mockups
+
+The Inbox and the row menu omit the controls reserved for the stretch features. The three-dot menu moves next to the new-post count. The row menu has four actions, so it is 60 logical pixels shorter than the mockup. The display test still uses the measured Kindle framebuffer size.

@@ -1,0 +1,254 @@
+{
+  "inbox": [
+    {
+      "id": 2,
+      "publication": "Field Theory",
+      "title": "Why the Lock-Keepers Left",
+      "words": 3220,
+      "thumbnail": 1,
+      "time": "2h ago",
+      "unread": true,
+      "comments": 142,
+      "subtitle": "A century of canal automation, and what it cost the towns around it"
+    },
+    {
+      "id": 3,
+      "publication": "Counterweight",
+      "title": "Nobody Knows What a Dollar of Compute Is Actually Worth",
+      "words": 2070,
+      "thumbnail": 2,
+      "time": "5h ago",
+      "unread": true,
+      "downloaded": true
+    },
+    {
+      "id": 4,
+      "publication": "Slow Machines",
+      "title": "Notes on Building a Clock That Loses Time on Purpose",
+      "words": 3450,
+      "thumbnail": 3,
+      "time": "Yesterday",
+      "fraction": 0.3
+    },
+    {
+      "id": 5,
+      "publication": "Margin Notes",
+      "title": "Links for the Second Week of November",
+      "words": 920,
+      "thumbnail": 4,
+      "time": "Yesterday",
+      "finished": true
+    },
+    {
+      "id": 1,
+      "publication": "Paper Trail",
+      "title": "The Quiet Collapse of the Night Train",
+      "words": 2990,
+      "thumbnail": 5,
+      "time": "Yesterday",
+      "fraction": 0.62,
+      "saved": true
+    },
+    {
+      "id": 6,
+      "publication": "Counterweight",
+      "title": "The Case for Boring Infrastructure",
+      "words": 2070,
+      "thumbnail": 6,
+      "time": "Saved Oct 28",
+      "finished": true,
+      "saved": true
+    },
+    {
+      "id": 7,
+      "publication": "Field Theory",
+      "title": "What a Tide Table Assumes About You",
+      "words": 5060,
+      "thumbnail": 1,
+      "time": "Saved 3d ago",
+      "subtitle": "Every prediction has a reader in mind. This one is a harbour pilot in 1870.",
+      "downloaded": true,
+      "saved": true
+    },
+    {
+      "id": 8,
+      "publication": "The Long Count",
+      "title": "A Short History of Rounding Errors That Mattered",
+      "words": 3910,
+      "thumbnail": 2,
+      "time": "Saved Nov 2",
+      "preview": true,
+      "saved": true
+    },
+    {
+      "id": 9,
+      "publication": "Slow Machines",
+      "title": "Gears",
+      "words": 1380,
+      "thumbnail": 3,
+      "time": "Saved Oct 21",
+      "subtitle": "On the pleasure of mechanisms you can see all the way through",
+      "saved": true
+    }
+  ],
+  "saved": [
+    {
+      "id": 1,
+      "publication": "Paper Trail",
+      "title": "The Quiet Collapse of the Night Train",
+      "words": 2990,
+      "thumbnail": 5,
+      "time": "Saved today",
+      "fraction": 0.62,
+      "saved": true
+    },
+    {
+      "id": 7,
+      "publication": "Field Theory",
+      "title": "What a Tide Table Assumes About You",
+      "words": 5060,
+      "thumbnail": 1,
+      "time": "Saved 3d ago",
+      "subtitle": "Every prediction has a reader in mind. This one is a harbour pilot in 1870.",
+      "downloaded": true,
+      "saved": true
+    },
+    {
+      "id": 8,
+      "publication": "The Long Count",
+      "title": "A Short History of Rounding Errors That Mattered",
+      "words": 3910,
+      "thumbnail": 2,
+      "time": "Saved Nov 2",
+      "preview": true,
+      "saved": true
+    },
+    {
+      "id": 6,
+      "publication": "Counterweight",
+      "title": "The Case for Boring Infrastructure",
+      "words": 2070,
+      "thumbnail": 6,
+      "time": "Saved Oct 28",
+      "finished": true,
+      "saved": true
+    },
+    {
+      "id": 9,
+      "publication": "Slow Machines",
+      "title": "Gears",
+      "words": 1380,
+      "thumbnail": 3,
+      "time": "Saved Oct 21",
+      "subtitle": "On the pleasure of mechanisms you can see all the way through",
+      "saved": true
+    }
+  ],
+  "history": [
+    {
+      "id": 1,
+      "publication": "Paper Trail",
+      "title": "The Quiet Collapse of the Night Train",
+      "words": 2990,
+      "thumbnail": 5,
+      "time": "Opened 9:12",
+      "fraction": 0.62,
+      "saved": true,
+      "day": "Today"
+    },
+    {
+      "id": 5,
+      "publication": "Margin Notes",
+      "title": "Links for the Second Week of November",
+      "words": 920,
+      "thumbnail": 4,
+      "time": "Opened 8:40",
+      "finished": true,
+      "day": "Today"
+    },
+    {
+      "id": 4,
+      "publication": "Slow Machines",
+      "title": "Notes on Building a Clock That Loses Time on Purpose",
+      "words": 3450,
+      "thumbnail": 3,
+      "time": "Opened 22:05",
+      "fraction": 0.3,
+      "day": "Yesterday"
+    },
+    {
+      "id": 6,
+      "publication": "Counterweight",
+      "title": "The Case for Boring Infrastructure",
+      "words": 2070,
+      "thumbnail": 6,
+      "time": "Opened 18:31",
+      "finished": true,
+      "saved": true,
+      "day": "Yesterday"
+    },
+    {
+      "id": 9,
+      "publication": "Slow Machines",
+      "title": "Gears",
+      "words": 1380,
+      "thumbnail": 3,
+      "time": "Opened 10:10",
+      "subtitle": "On the pleasure of mechanisms you can see all the way through",
+      "saved": true,
+      "day": "Saturday, Nov 7"
+    }
+  ],
+  "offline": [
+    {
+      "id": 3,
+      "publication": "Counterweight",
+      "title": "Nobody Knows What a Dollar of Compute Is Actually Worth",
+      "words": 2070,
+      "thumbnail": 2,
+      "time": "5h ago",
+      "unread": true,
+      "downloaded": true
+    },
+    {
+      "id": 2,
+      "publication": "Field Theory",
+      "title": "Why the Lock-Keepers Left",
+      "words": 3220,
+      "thumbnail": 1,
+      "time": "2h ago",
+      "unread": true,
+      "comments": 142,
+      "subtitle": "A century of canal automation, and what it cost the towns around it"
+    },
+    {
+      "id": 4,
+      "publication": "Slow Machines",
+      "title": "Notes on Building a Clock That Loses Time on Purpose",
+      "words": 3450,
+      "thumbnail": 3,
+      "time": "Yesterday",
+      "fraction": 0.3,
+      "downloaded": true
+    },
+    {
+      "id": 5,
+      "publication": "Margin Notes",
+      "title": "Links for the Second Week of November",
+      "words": 920,
+      "thumbnail": 4,
+      "time": "Yesterday",
+      "finished": false
+    }
+  ],
+  "continue_reading": {
+    "id": 1,
+    "publication": "Paper Trail",
+    "title": "The Quiet Collapse of the Night Train",
+    "words": 2990,
+    "thumbnail": 5,
+    "time": "Saved today",
+    "fraction": 0.62,
+    "saved": true
+  }
+}

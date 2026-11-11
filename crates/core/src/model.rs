@@ -1,0 +1,150 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+
+pub struct ListItem {
+    pub id: u64,
+    pub publication: String,
+    pub title: String,
+    pub subtitle: String,
+    pub time: String,
+    pub day: Option<String>,
+    pub words: u32,
+    pub fraction: f32,
+    pub unread: bool,
+    pub finished: bool,
+    pub downloaded: bool,
+    pub preview: bool,
+    pub saved: bool,
+    pub comments: u32,
+    pub thumbnail: Option<usize>,
+}
+
+impl ListItem {
+    pub fn minutes(&self, wpm: u32, remaining: bool) -> u32 {
+        let fraction = if remaining {
+            1.0 - self.fraction.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        ((self.words as f32 * fraction / wpm.max(1) as f32).ceil() as u32).max(1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Inbox,
+    Saved,
+    History,
+}
+
+impl Tab {
+    pub const ALL: [Self; 3] = [Self::Inbox, Self::Saved, Self::History];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Inbox => "Inbox",
+            Self::Saved => "Saved",
+            Self::History => "History",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Saved => "bookmark",
+            Self::History => "history",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Online,
+    Offline,
+    WifiOff,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub thumbnails: bool,
+    pub hide_media: bool,
+    pub automatic_download: u8,
+    pub download_images: bool,
+    pub full_refresh: u8,
+    pub sync_read_state: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            thumbnails: true,
+            hide_media: true,
+            automatic_download: 0,
+            download_images: true,
+            full_refresh: 4,
+            sync_read_state: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Main,
+    Row(usize),
+}
+
+pub struct Library {
+    pub lists: [Vec<ListItem>; 3],
+    pub tab: Tab,
+    pub page: usize,
+    pub menu: Option<Menu>,
+    pub settings_open: bool,
+    pub settings: Settings,
+    pub connection: Connection,
+    pub new_count: u32,
+    pub continue_reading: Option<ListItem>,
+    pub page_count_hint: [usize; 3],
+    pub reading_speed: u32,
+    pub clock: String,
+    pub battery: u8,
+    pub last_refresh: Option<String>,
+    pub pending_downloads: Option<u32>,
+    pub account_label: Option<String>,
+    pub storage_label: Option<String>,
+    pub version_label: String,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            lists: std::array::from_fn(|_| Vec::new()),
+            tab: Tab::Inbox,
+            page: 0,
+            menu: None,
+            settings_open: false,
+            settings: Settings::default(),
+            connection: Connection::Online,
+            new_count: 0,
+            continue_reading: None,
+            page_count_hint: [0; 3],
+            reading_speed: 230,
+            clock: String::new(),
+            battery: 100,
+            last_refresh: None,
+            pending_downloads: None,
+            account_label: None,
+            storage_label: None,
+            version_label: format!("kstack {}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+}
+
+impl Library {
+    pub fn items(&self) -> &[ListItem] {
+        &self.lists[self.tab as usize]
+    }
+}
