@@ -19,7 +19,11 @@ Bookerly has Regular, Italic, Bold, and BoldItalic faces. Amazon Ember has Regul
 
 ## Display
 
-The launcher gives the Kindle Library two seconds to finish returning to Home. It then stops the status bar and opens a blank Kindle webview. Starting the webview too early lets Home come back over kstack. The display test takes the touchscreen and writes directly to the framebuffer. The Kindle accepted all eight waveform requests. A waveform controls how the e-ink panel changes its pixels.
+The launcher gives the Kindle Library two seconds to finish returning to Home. It then stops the status bar and opens a blank Kindle webview. Starting the webview too early lets Home come back over kstack.
+
+The webview can still repaint after it opens. kstack places an empty X11 window above it to block that repaint. The window draws nothing of its own. kstack takes the touchscreen and writes straight to the framebuffer. It hides the window during sleep so the Kindle can show its screensaver. On wake it puts the window back and redraws. If kstack dies, X11 removes the window when the connection closes.
+
+The Kindle accepted all eight waveform requests in the display test. A waveform controls how the e-ink panel changes its pixels.
 
 Test A inverts pixels in the app. Test B sends normal pixels and asks the display driver to invert them. The driver accepted grayscale mode 2 for B. Both tests render the same text and controls. The test card uses a photo from [NASA's Apollo 17 mission](https://commons.wikimedia.org/wiki/File:The_Earth_seen_from_Apollo_17.jpg).
 

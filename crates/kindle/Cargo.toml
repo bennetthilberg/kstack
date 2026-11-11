@@ -24,3 +24,4 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 percent-encoding = "2"
 tiny_http = "0.12"
 time = { version = "0.3", features = ["parsing"] }
+x11rb = { version = "0.13", default-features = false }

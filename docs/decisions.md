@@ -6,7 +6,7 @@ The mockups use a 1264 × 1680 canvas. On firmware 5.20.2, both the framebuffer 
 
 ## Display launcher
 
-The stock webview gives kstack a screen without freezing the stock window manager. The launcher restores the home app and the status bar when the display test exits. Keep this launch method unless the owner sees the stock interface draw over the test. Use software dark for now because it supports the fast waveform for button presses. Revisit the default after the owner compares A and B.
+The launcher opens a stock webview, but it can redraw after kstack starts. kstack puts an empty X11 window above it to block those draws. kstack still writes its own pixels straight to the framebuffer. The window goes away during sleep or when kstack exits, so the stock window manager can keep running. Use software dark for now because it supports the fast waveform for button presses. Revisit the default after the owner compares A and B.
 
 ## Sign-in
 

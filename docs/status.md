@@ -18,6 +18,8 @@ The Kindle submitted the first fixture frame in about 300 to 530 ms after the fo
 
 The live reader, fixture reader, and display test all stayed open after the Kindle's Library runner launched them. Exit in the live reader and display test returned to Home with the status bar.
 
+On the Paperwhite, the live sign-in QR code decoded from the framebuffer on repeated launches and after sleep and wake. The live reader, fixture reader, and display test kept every pixel through stock redraws. A forced stop of the fixture reader removed the cover and returned to Home.
+
 KPM 0.2.4 sometimes fails to resolve a same-version local reinstall while the package is present. Uninstall and install worked on this device. A real uninstall clears the Substack session. It keeps the local reading data.
 
 The preview uses software dark by default. The Diagnostics screen lets you try driver dark. Use the display test to compare the two modes on the panel.

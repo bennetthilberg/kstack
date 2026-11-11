@@ -8,6 +8,8 @@ mod input;
 mod live;
 #[cfg(target_os = "linux")]
 mod reader;
+#[cfg(target_os = "linux")]
+mod screen;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

@@ -5,6 +5,7 @@ This list grows as each part of the reader is ready. The display test is ready n
 ## Opening from the Kindle Library
 
 - [ ] Open `kstack` and give it a few seconds. Does it stay open on the sign-in page or Inbox?
+- [ ] If you're on the sign-in page, leave it open for 30 seconds. Can you still see and scan the QR code? Check it again after sleep and wake.
 - [ ] Exit and open `kstack` again. Does the Kindle return to Home between launches?
 
 ## Display test

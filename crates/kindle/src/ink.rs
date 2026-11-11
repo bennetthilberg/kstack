@@ -1,6 +1,7 @@
 use crate::{
     framebuffer::{self, Framebuffer, Rect},
     input::{Input, Touch},
+    screen::ScreenCover,
 };
 use fontdue::{Font, FontSettings};
 use std::{
@@ -465,6 +466,7 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
     let layout = Layout::new(fb.width, fb.height);
     let mut input = Input::open(fb.width, fb.height, fb.rotation)?;
     let power = PowerEvents::start()?;
+    let cover = ScreenCover::new()?;
     input.grab(true)?;
     let mut screen = Screen {
         page: match mode {
@@ -478,6 +480,7 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
     };
     let mut night = screen.driver_night();
     fb.night(night)?;
+    cover.show()?;
     let mut frame = present(&mut fb, &screen, &layout, &art, true)?;
     eprintln!(
         "First frame submitted in {} ms after binary start.",
@@ -491,6 +494,7 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
             eprintln!("Power event: {event}");
             if event.starts_with("goingToScreenSaver") && !sleep {
                 input.grab(false)?;
+                cover.hide()?;
                 sleep = true;
                 pressed = None;
             } else if event.starts_with("outOfScreenSaver") && sleep {
@@ -503,6 +507,7 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
             wake = None;
             input.grab(true)?;
             fb.night(night)?;
+            cover.show()?;
             frame = present(&mut fb, &screen, &layout, &art, true)?;
             sleep = false;
         }

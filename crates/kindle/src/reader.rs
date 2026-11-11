@@ -3,6 +3,7 @@ use crate::{
     ink::{self, PowerEvents},
     input::{Input, Touch},
     live::Live,
+    screen::ScreenCover,
 };
 use kstack_core::{
     app::{App, Effect},
@@ -65,10 +66,12 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     eprintln!("Loaded {faces} device font faces.");
     let mut input = Input::open(fb.width, fb.height, fb.rotation)?;
     let power = PowerEvents::start()?;
+    let cover = ScreenCover::new()?;
     input.grab(true)?;
     let mut night = app.driver_dark && app.state.reading.dark;
     fb.night(night)?;
     update_status(&mut app);
+    cover.show()?;
     refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
     eprintln!(
         "First frame submitted in {} ms after binary start.",
@@ -89,6 +92,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 save(&app, state_path);
                 pending_write = false;
                 input.grab(false)?;
+                cover.hide()?;
                 sleeping = true;
                 finger = None;
                 feedback = None;
@@ -107,6 +111,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             if let Some(live) = live.as_mut() {
                 live.auto_download(&mut app);
             }
+            cover.show()?;
             refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
             sleeping = false;
         }
