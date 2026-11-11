@@ -32,6 +32,8 @@ Normal reading margins now leave about 3% of the screen width on each side. The 
 
 A tap beside a footnote number now opens the note. The Kindle test tapped outside the number and checked that closing the note brought back the same page.
 
+In 0.1.3, the reading page uses less space at the top and bottom. The progress labels are smaller and sit just above the bottom edge. The upper-right corner opens Kindle Quick Settings, and the reader comes back when the panel closes.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
-The preview uses software dark by default. The Diagnostics screen lets you try driver dark. Use the display test to compare the two modes on the panel.
+The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

@@ -4,7 +4,7 @@
   "name": "kstack",
   "author": "kstack",
   "description": "Read Substack on Kindle.",
-  "version": [0, 1, 2],
+  "version": [0, 1, 3],
   "dependencies": [],
   "supported_platforms": ["kindlehf"]
 }

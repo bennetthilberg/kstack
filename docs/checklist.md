@@ -31,7 +31,11 @@ Run `cargo run -p sim --bin kstack-sim` on the Mac if you want to try the librar
 Open `kstack reader test` in the Library. If it opens to a reading page, tap near the top and use the back arrow to return to the Inbox. The sample article is `Why the Lock-Keepers Left`.
 
 - [ ] Compare the text with a book in the stock reader at the same size. Does it look too thin, too heavy, too tight, or uneven?
-- [ ] Turn pages with taps and swipes in both directions. Do the tap zones work as you expect? Does the screen flash about as often as you want?
+- [ ] Turn pages with taps and swipes in both directions. In dark mode, look for a white flash or traces of the previous page.
+- [ ] Read at your usual text size. Check the space above and below the text and the smaller footer near the bottom edge.
+- [x] Opened Kindle Quick Settings from the upper-right corner. Brightness and warmth responded, and closing the panel brought back the same page.
+- [x] Opened Kindle Quick Settings from the reader menu. The stock Dark Mode switch updated kstack, and All Settings stayed open until we returned.
+- [x] Turned six pages in dark mode on the Kindle. The display driver accepted the dark waveform for every turn.
 - [x] Opened and closed an image on the Kindle. The page matched afterward.
 - [x] Changed font size in `Aa` on the Kindle. The simulator also checks that the same reading position survives reflow.
 - [x] Tapped beside a footnote number on the Kindle. The note opened, and closing it restored the same page.

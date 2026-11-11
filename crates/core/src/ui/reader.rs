@@ -40,6 +40,7 @@ pub enum Action {
     Next,
     Previous,
     Bars,
+    KindleSettings,
     Appearance(Aa),
     Close,
     Page(usize),
@@ -112,6 +113,7 @@ impl Layout {
 pub struct Reader {
     pub article: Article,
     pub settings: Reading,
+    pub kindle_quick_settings: bool,
     pub overlay: Overlay,
     pub page: usize,
     pub pages: Vec<Page>,
@@ -139,6 +141,7 @@ impl Reader {
         Self {
             article,
             settings,
+            kindle_quick_settings: false,
             overlay: Overlay::None,
             page,
             pages,
@@ -238,14 +241,7 @@ impl Reader {
                     self.settings.light_bold = self.settings.bold;
                 }
             }
-            Action::Theme(value) => {
-                self.settings.dark = *value;
-                self.settings.bold = if *value {
-                    self.settings.dark_bold
-                } else {
-                    self.settings.light_bold
-                };
-            }
+            Action::Theme(value) => self.settings.set_dark(*value),
             Action::Spacing(value) => self.settings.spacing = (*value).min(2),
             Action::Margin(value) => self.settings.margin = (*value).min(2),
             Action::Justify(value) => self.settings.justify = *value,
@@ -301,6 +297,9 @@ pub(crate) fn render_page(
         Rect::new(WIDTH / 4, height * 15 / 100, WIDTH * 3 / 4, height),
         Action::Next,
     );
+    if reader.kindle_quick_settings {
+        layout.add(Rect::new(WIDTH - 52, 0, 52, 45), Action::KindleSettings);
+    }
     let displayed = reader
         .preview
         .as_ref()
@@ -414,13 +413,13 @@ pub(crate) fn render_page(
     if footer {
         footer_text(&mut painter, reader);
     }
-    painter.frame.rect(Rect::new(0, height - 4, WIDTH, 4), FILL);
+    painter.frame.rect(Rect::new(0, height - 2, WIDTH, 2), FILL);
     painter.frame.rect(
         Rect::new(
             0,
-            height - 4,
+            height - 2,
             (WIDTH as f32 * reader.progress()).round() as i32,
-            4,
+            2,
         ),
         SECONDARY,
     );
@@ -456,8 +455,7 @@ pub(crate) fn render_page(
             layout.add(rect, Action::Close);
         }
         Overlay::Menu => {
-            let mut y = sheet(&mut painter, &mut layout, 228);
-            for (index, (icon, text, action)) in [
+            let mut actions = vec![
                 (
                     "heart",
                     if reader.liked { "Unlike" } else { "Like" },
@@ -469,11 +467,14 @@ pub(crate) fn render_page(
                     "Open on your phone",
                     Action::External(reader.article.url.clone()),
                 ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                painter.action_row(y, icon, text, None, index == 2);
+            ];
+            if reader.kindle_quick_settings {
+                actions.push(("gear", "Kindle Quick Settings", Action::KindleSettings));
+            }
+            let count = actions.len();
+            let mut y = sheet(&mut painter, &mut layout, 48 + 60 * count as i32);
+            for (index, (icon, text, action)) in actions.into_iter().enumerate() {
+                painter.action_row(y, icon, text, None, index + 1 == count);
                 layout.add(Rect::new(0, y, WIDTH, 60), action);
                 y += 60;
             }
@@ -487,7 +488,7 @@ pub(crate) fn footer_text(p: &mut Painter<'_>, reader: &Reader) {
         return;
     }
     let margin = reader.settings.margin();
-    let y = p.frame.logical_height() - 38;
+    let y = p.frame.logical_height() - 16;
     if reader.settings.footer == 0 {
         let text = if reader.progress() >= 1.0 {
             if matches!(reader.article.blocks.last(), Some(Block::Paywall)) {
@@ -499,13 +500,13 @@ pub(crate) fn footer_text(p: &mut Painter<'_>, reader: &Reader) {
         } else {
             format!("{} min left", reader.minutes_left())
         };
-        p.label(margin, y, &text, 14, 400, SECONDARY);
+        p.label(margin, y, &text, 11, 400, SECONDARY);
     }
     p.right(
         WIDTH - margin,
         y,
         &format!("{} of {}", reader.page + 1, reader.pages.len()),
-        14,
+        11,
         400,
         SECONDARY,
     );

@@ -1,5 +1,6 @@
 use kstack_core::{
     DESIGN_HEIGHT, DESIGN_WIDTH,
+    app::Effect,
     content::{self, Article, Block},
     demo,
     gfx::{Frame, Rect},
@@ -10,6 +11,43 @@ use kstack_core::{
 };
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
+
+#[test]
+fn the_kindle_settings_corner_keeps_the_rest_of_the_top_edge_for_reader_controls() {
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.kindle_quick_settings = true;
+    app.open(2);
+    app.render();
+    let corner = (610, 19);
+    let center = (315, 19);
+    assert_eq!(
+        app.gesture(corner, corner, Duration::from_millis(60)),
+        Effect::KindleSettings
+    );
+    assert!(matches!(
+        app.reader.as_ref().unwrap().overlay,
+        Overlay::None
+    ));
+    assert_eq!(
+        app.gesture(center, center, Duration::from_millis(60)),
+        Effect::None
+    );
+    assert!(matches!(
+        app.reader.as_ref().unwrap().overlay,
+        Overlay::Bars { .. }
+    ));
+}
+
+#[test]
+fn older_state_gets_the_driver_dark_default_and_keeps_reading_preferences() {
+    let mut state: State =
+        serde_json::from_str(r#"{"driver_dark":false,"reading":{"size":8,"margin":0}}"#).unwrap();
+    assert!(state.driver_dark);
+    assert_eq!((state.reading.size, state.reading.margin), (8, 0));
+    state.driver_dark = false;
+    let saved = serde_json::to_string(&state).unwrap();
+    assert!(!serde_json::from_str::<State>(&saved).unwrap().driver_dark);
+}
 
 #[test]
 fn extracts_reading_blocks_and_notes() {
@@ -198,7 +236,7 @@ fn paginates_local_substack_samples_without_vertical_overflow() {
                     Item::TableRow { y, .. } => y + 31,
                 };
                 assert!(
-                    bottom <= 790,
+                    bottom <= 816,
                     "Post {}, page {}, bottom {bottom}.",
                     article.id,
                     index + 1

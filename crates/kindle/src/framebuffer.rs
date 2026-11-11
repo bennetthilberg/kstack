@@ -127,6 +127,14 @@ pub fn restore(path: &Path) -> io::Result<()> {
     grey_result.and(fast_result)
 }
 
+pub fn release(path: &Path) -> io::Result<()> {
+    restore(path)?;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub fn report() -> io::Result<()> {
     let file = open()?;
     let info = var(&file)?;
@@ -204,7 +212,7 @@ impl Framebuffer {
             return Err(io::Error::last_os_error());
         }
         let pixels = NonNull::new(pointer.cast()).expect("mmap returned a null address");
-        let frame = Self {
+        let mut frame = Self {
             file,
             pixels,
             len,
@@ -215,13 +223,33 @@ impl Framebuffer {
             height: info.height as usize,
             rotation: info.rotation,
         };
-        let fast = read_fast_mode(&frame.file).ok();
-        let saved_fast = fast.map_or("-", |on| if on { "1" } else { "0" });
-        fs::write(state, format!("{} {saved_fast}\n", info.grey))?;
-        if fast.is_some() {
-            set_fast_mode(&frame.file, true)?;
-        }
+        frame.take_over(state)?;
         Ok(frame)
+    }
+
+    pub fn take_over(&mut self, state: &Path) -> io::Result<()> {
+        let info = var(&self.file)?;
+        if info.depth != 8
+            || info.width as usize != self.width
+            || info.height as usize != self.height
+            || info.rotation != self.rotation
+            || (info.x_offset + info.width) as usize > self.stride
+            || (info.y_offset + info.height) as usize > self.len / self.stride
+        {
+            return Err(io::Error::other(
+                "The Kindle changed the framebuffer layout.",
+            ));
+        }
+        self.offset = self.stride * info.y_offset as usize + info.x_offset as usize;
+        let fast = read_fast_mode(&self.file).ok();
+        let saved_fast = fast.map_or("-", |on| if on { "1" } else { "0" });
+        let temporary = state.with_extension("next");
+        fs::write(&temporary, format!("{} {saved_fast}\n", info.grey))?;
+        fs::rename(temporary, state)?;
+        if fast.is_some() {
+            set_fast_mode(&self.file, true)?;
+        }
+        Ok(())
     }
 
     pub fn night(&self, enabled: bool) -> io::Result<()> {

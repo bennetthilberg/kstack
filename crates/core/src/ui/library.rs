@@ -608,7 +608,7 @@ fn setting_sheet(p: &mut Painter<'_>, layout: &mut Layout, index: usize, library
             library.settings.automatic_download,
         ),
         5 => (
-            "Full refresh",
+            "Full refresh in light mode",
             &[
                 (1, "Every page"),
                 (4, "Every 4 pages"),
@@ -677,7 +677,7 @@ fn settings(p: &mut Painter<'_>, layout: &mut Layout, library: &Library) {
         (
             "Reading",
             &[
-                ("Full refresh", None, Some(&refresh)),
+                ("Full refresh in light mode", None, Some(&refresh)),
                 (
                     "Sync read state to Substack",
                     Some(settings.sync_read_state),

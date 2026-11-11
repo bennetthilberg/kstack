@@ -40,6 +40,7 @@ pub struct Input {
     x: i32,
     y: i32,
     slot: i32,
+    grabbed: bool,
     active: bool,
     reported: bool,
     last_position: Option<(usize, usize)>,
@@ -77,6 +78,7 @@ impl Input {
                 x,
                 y,
                 slot: 0,
+                grabbed: false,
                 active: false,
                 reported: false,
                 last_position: None,
@@ -86,10 +88,18 @@ impl Input {
     }
 
     pub fn grab(&mut self, enabled: bool) -> io::Result<()> {
+        if self.grabbed == enabled {
+            return Ok(());
+        }
         // EVIOCGRAB treats the third argument as a value, even though its
         // request number encodes the size of an int.
         if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCGRAB, usize::from(enabled)) } < 0 {
             return Err(io::Error::last_os_error());
+        }
+        self.grabbed = enabled;
+        if enabled {
+            // Touches made while the Kindle was in control can still be queued.
+            while self.next()?.is_some() {}
         }
         self.active = false;
         self.reported = false;

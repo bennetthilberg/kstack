@@ -11,17 +11,42 @@ use kstack_core::{
     gfx::Rect,
     model::Connection,
     store,
+    ui::reader::{Aa, Overlay},
 };
 use std::{
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
 };
+use x11rb::protocol::xproto::Window;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DATA: &str = "/mnt/us/kstack/data";
+
+struct KindleSettings {
+    dark_before: Option<bool>,
+    window: Option<Window>,
+    wait_until: Instant,
+}
+
+impl KindleSettings {
+    fn still_open(&mut self, cover: &ScreenCover) -> Result<bool> {
+        if let Some(window) = self.window
+            && cover.is_visible(window)?
+        {
+            self.wait_until = Instant::now() + Duration::from_millis(200);
+            return Ok(true);
+        }
+        if let Some(window) = cover.settings_window()? {
+            self.window = Some(window);
+            self.wait_until = Instant::now() + Duration::from_millis(200);
+            return Ok(true);
+        }
+        Ok(Instant::now() < self.wait_until)
+    }
+}
 
 pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     let started = Instant::now();
@@ -48,6 +73,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     } else {
         demo::prepare(state, fb.width, fb.height, None)
     };
+    let cover = ScreenCover::new()?;
+    app.kindle_quick_settings = cover.supports_quick_settings();
     let faces = app.gfx.fonts.load_device_faces(
         &[
             Path::new("/usr/java/lib/fonts"),
@@ -68,10 +95,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     eprintln!("Loaded {faces} device font faces.");
     let mut input = Input::open(fb.width, fb.height, fb.rotation)?;
     let power = PowerEvents::start()?;
-    let cover = ScreenCover::new()?;
     input.grab(true)?;
-    let mut night = app.driver_dark && app.state.reading.dark;
-    fb.night(night)?;
+    let mut night = set_theme(&mut app, &fb)?;
     cover.show()?;
     refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
     eprintln!(
@@ -81,6 +106,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
 
     let mut sleeping = false;
     let mut wake = None;
+    let mut kindle_settings: Option<KindleSettings> = None;
     let mut finger: Option<((i32, i32), Instant)> = None;
     let mut feedback = None;
     let mut page_turns = 0usize;
@@ -96,6 +122,9 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 save(&app, state_path);
                 pending_write = false;
                 input.grab(false)?;
+                if kindle_settings.is_none() {
+                    framebuffer::release(framebuffer_state)?;
+                }
                 cover.hide()?;
                 sleeping = true;
                 finger = None;
@@ -111,16 +140,19 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
         }
         if wake.is_some_and(|time| Instant::now() >= time) {
             wake = None;
-            fb.night(night)?;
-            input.grab(true)?;
-            update_status(&mut app);
-            if let Some(live) = live.as_mut() {
-                live.auto_download(&mut app);
-            }
-            cover.show()?;
-            refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
-            prepare_after = Some(Instant::now() + Duration::from_millis(100));
             sleeping = false;
+            if kindle_settings.is_none() {
+                fb.take_over(framebuffer_state)?;
+                night = set_theme(&mut app, &fb)?;
+                input.grab(true)?;
+                update_status(&mut app);
+                if let Some(live) = live.as_mut() {
+                    live.auto_download(&mut app);
+                }
+                cover.show()?;
+                refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
+                prepare_after = Some(Instant::now() + Duration::from_millis(100));
+            }
         }
         if ink::SNAPSHOT.swap(false, Ordering::Relaxed) {
             std::fs::create_dir_all(DATA)?;
@@ -131,6 +163,41 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
         if sleeping {
             thread::sleep(Duration::from_millis(20));
             continue;
+        }
+        if let Some(settings) = &mut kindle_settings {
+            if settings.still_open(&cover)? {
+                thread::sleep(Duration::from_millis(45));
+                continue;
+            }
+            if settings.window.is_none() {
+                eprintln!("Kindle Quick Settings did not open.");
+                if let Some(reader) = &mut app.reader {
+                    reader.overlay = Overlay::Appearance(Aa::Light);
+                }
+            }
+            if let (Some(before), Some(after)) = (settings.dark_before, stock_dark())
+                && before != after
+            {
+                app.apply_device_theme(after);
+                save(&app, state_path);
+            }
+            kindle_settings = None;
+            update_frontlight(&mut app);
+            let was_off = app.library.connection == Connection::WifiOff;
+            update_status(&mut app);
+            if was_off
+                && app.library.connection == Connection::Offline
+                && let Some(live) = live.as_mut()
+            {
+                live.effect(&mut app, &Effect::Refresh);
+            }
+            fb.take_over(framebuffer_state)?;
+            night = set_theme(&mut app, &fb)?;
+            input.grab(true)?;
+            cover.show()?;
+            set_status_bar(false);
+            refresh(&mut app, &mut fb, Refresh::Repaint, None, live.as_mut())?;
+            prepare_after = Some(Instant::now() + Duration::from_millis(100));
         }
         if let Some(live) = live.as_mut() {
             let before = reader_location(&app);
@@ -227,11 +294,44 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 if effect == Effect::Exit {
                     break;
                 }
+                if effect == Effect::KindleSettings {
+                    save(&app, state_path);
+                    pending_write = false;
+                    input.grab(false)?;
+                    framebuffer::release(framebuffer_state)?;
+                    cover.hide()?;
+                    let dark_before = stock_dark();
+                    // The stock status bar must draw before it can receive the swipe.
+                    set_status_bar(true);
+                    let _ = Command::new("xrefresh").status();
+                    thread::sleep(Duration::from_millis(700));
+                    let wait = match cover.open_quick_settings() {
+                        Ok(()) => Duration::from_millis(1500),
+                        Err(error) => {
+                            eprintln!("Could not open Kindle Quick Settings: {error}");
+                            Duration::ZERO
+                        }
+                    };
+                    kindle_settings = Some(KindleSettings {
+                        dark_before,
+                        window: None,
+                        wait_until: Instant::now() + wait,
+                    });
+                    next_page = None;
+                    feedback = None;
+                    continue;
+                }
                 if effect == Effect::Refresh {
                     update_status(&mut app);
                 }
                 if let Effect::Light(brightness, warmth) = effect {
                     set_light(brightness, warmth);
+                } else if app
+                    .reader
+                    .as_ref()
+                    .is_some_and(|reader| matches!(reader.overlay, Overlay::Appearance(Aa::Light)))
+                {
+                    update_frontlight(&mut app);
                 }
                 let current = reader_location(&app);
                 if let Some(live) = live.as_mut() {
@@ -249,21 +349,23 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     || night != (app.driver_dark && app.state.reading.dark)
                 {
                     refresh_kind = Refresh::Full;
-                    let next_night = app.driver_dark && app.state.reading.dark;
-                    if next_night != night {
-                        night = next_night;
-                        fb.night(night)?;
+                    if old_theme != app.state.reading.dark
+                        || night != (app.driver_dark && app.state.reading.dark)
+                    {
+                        night = set_theme(&mut app, &fb)?;
                     }
                     save(&app, state_path);
                     last_write = Instant::now();
                 } else if previous != current && current.is_some() {
                     page_turns += 1;
                     let every = usize::from(app.library.settings.full_refresh);
-                    refresh_kind = if every > 0 && page_turns.is_multiple_of(every) {
-                        Refresh::Full
-                    } else {
-                        Refresh::Text
-                    };
+                    refresh_kind =
+                        if !app.state.reading.dark && every > 0 && page_turns.is_multiple_of(every)
+                        {
+                            Refresh::Full
+                        } else {
+                            Refresh::Text
+                        };
                 }
                 refresh_prepared(
                     &mut app,
@@ -344,8 +446,10 @@ fn device(rect: Rect) -> DeviceRect {
     }
 }
 
+#[derive(Debug)]
 enum Refresh {
     Full,
+    Repaint,
     Text,
     Ui,
 }
@@ -373,17 +477,21 @@ fn refresh_prepared(
     if let Some(live) = live {
         live.draw_auth(app);
     }
-    let full = matches!(kind, Refresh::Full);
+    let whole_screen = matches!(kind, Refresh::Full | Refresh::Repaint);
     let text = matches!(kind, Refresh::Text);
-    let night = app.driver_dark && app.state.reading.dark;
-    let (wave, mode) = match (kind, night) {
-        (Refresh::Full, true) => (8, true),
-        (Refresh::Full, false) => (2, true),
-        (_, true) => (9, true),
-        (Refresh::Text, false) => (4, true),
-        (Refresh::Ui, false) => (257, false),
+    let dark = app.state.reading.dark;
+    let (wave, mode) = match (&kind, dark, app.driver_dark) {
+        (Refresh::Full, true, true) => (8, true),
+        (_, true, true) => (9, true),
+        (Refresh::Ui, _, _) => (257, false),
+        (_, true, false) => (3, false),
+        (Refresh::Full, false, _) => (2, true),
+        (_, false, _) => (4, true),
     };
-    if full {
+    if (whole_screen || text) && std::env::var_os("KSTACK_TIMINGS").is_some() {
+        eprintln!("Display update: {kind:?}, waveform {wave}, full={mode}.");
+    }
+    if whole_screen {
         fb.draw(
             &app.frame.pixels,
             DeviceRect {
@@ -447,8 +555,58 @@ fn update_status(app: &mut App) {
     {
         app.library.battery = battery;
     }
-    if property("com.lab126.cmd", "wirelessEnable").as_deref() == Some("0") {
-        app.library.connection = Connection::WifiOff;
+    match property("com.lab126.cmd", "wirelessEnable").as_deref() {
+        Some("0") => app.library.connection = Connection::WifiOff,
+        Some("1") if app.library.connection == Connection::WifiOff => {
+            app.library.connection = Connection::Offline;
+        }
+        _ => {}
+    }
+}
+
+fn stock_dark() -> Option<bool> {
+    match property("com.lab126.winmgr", "epdcMode").as_deref() {
+        Some("Y8") => Some(false),
+        Some("Y8INV") => Some(true),
+        _ => None,
+    }
+}
+
+fn set_status_bar(visible: bool) {
+    let _ = Command::new(if visible { "start" } else { "stop" })
+        .arg("statusbar")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn set_theme(app: &mut App, fb: &Framebuffer) -> Result<bool> {
+    app.driver_dark = app.state.driver_dark;
+    let night = app.driver_dark && app.state.reading.dark;
+    if let Err(error) = fb.night(night) {
+        if !night {
+            return Err(error.into());
+        }
+        eprintln!("The Kindle refused driver dark mode: {error}");
+        app.driver_dark = false;
+        fb.night(false)?;
+    }
+    Ok(app.driver_dark && app.state.reading.dark)
+}
+
+fn update_frontlight(app: &mut App) {
+    let Some(reader) = app.reader.as_mut() else {
+        return;
+    };
+    for (name, value) in [
+        ("flIntensity", &mut reader.light),
+        ("currentAmberLevel", &mut reader.warmth),
+    ] {
+        if let Some(level) =
+            property("com.lab126.powerd", name).and_then(|level| level.parse::<u8>().ok())
+        {
+            *value = level.min(24);
+        }
     }
 }
 

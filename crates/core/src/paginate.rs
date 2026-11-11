@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::OnceLock};
 
 pub const SIZES: [u16; 14] = [15, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 31, 34, 38];
+const PAGE_TOP: i32 = 22;
+const PAGE_BOTTOM_INSET: i32 = 24;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -50,6 +52,15 @@ impl Default for Reading {
 }
 
 impl Reading {
+    pub(crate) fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        self.bold = if dark {
+            self.dark_bold
+        } else {
+            self.light_bold
+        };
+    }
+
     pub fn margin(&self) -> i32 {
         [10, 18, 32][self.margin.min(2)]
     }
@@ -785,9 +796,9 @@ pub fn paginate(
             items: Vec::new(),
             words: 0,
         },
-        y: 48,
-        top: 48,
-        bottom: logical_height - 50,
+        y: PAGE_TOP,
+        top: PAGE_TOP,
+        bottom: logical_height - PAGE_BOTTOM_INSET,
         width: WIDTH - 2 * settings.margin(),
         pos: position,
     };
@@ -853,7 +864,6 @@ pub fn preview_from(
     if position == Position::default() {
         return None;
     }
-    let top = 48;
     let mut builder = Builder {
         fonts,
         settings,
@@ -863,9 +873,9 @@ pub fn preview_from(
             items: Vec::new(),
             words: 0,
         },
-        y: top,
-        top,
-        bottom: logical_height - 50,
+        y: PAGE_TOP,
+        top: PAGE_TOP,
+        bottom: logical_height - PAGE_BOTTOM_INSET,
         width: WIDTH - 2 * settings.margin(),
         pos: position,
     };

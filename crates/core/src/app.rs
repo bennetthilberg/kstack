@@ -31,6 +31,7 @@ pub enum Effect {
     Light(u8, u8),
     Setting(usize),
     Diagnostics,
+    KindleSettings,
 }
 
 enum Layout {
@@ -57,6 +58,7 @@ pub struct App {
     pub frame: Frame,
     pub quantize: bool,
     pub driver_dark: bool,
+    pub kindle_quick_settings: bool,
     layout: Layout,
     pinned: Option<Position>,
     last_page_at: Instant,
@@ -65,7 +67,6 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library, state: State, width: usize, height: usize) -> Self {
-        let driver_dark = state.driver_dark;
         let mut app = Self {
             library,
             reader: None,
@@ -76,7 +77,8 @@ impl App {
             gfx: Graphics::default(),
             frame: Frame::new(width, height),
             quantize: true,
-            driver_dark,
+            driver_dark: false,
+            kindle_quick_settings: false,
             layout: Layout::Library(library::Layout::default()),
             pinned: None,
             last_page_at: Instant::now(),
@@ -176,7 +178,12 @@ impl App {
                 (rect.contains(x, y) && !matches!(action, library::Action::Close)).then_some(*rect)
             }),
             Layout::Reader(layout) => layout.hit_at(x, y).and_then(|(rect, action)| {
-                (rect.h <= 72 && !matches!(action, reader::Action::Scrub)).then_some(*rect)
+                (rect.h <= 72
+                    && !matches!(
+                        action,
+                        reader::Action::Scrub | reader::Action::KindleSettings
+                    ))
+                .then_some(*rect)
             }),
         }
     }
@@ -202,6 +209,7 @@ impl App {
             &mut self.gfx,
             self.frame.logical_height(),
         );
+        reader.kindle_quick_settings = self.kindle_quick_settings;
         reader.saved = state.saved.unwrap_or_else(|| {
             self.library
                 .lists
@@ -568,6 +576,10 @@ impl App {
                 }
             }
             A::Menu => reader.overlay = Overlay::Menu,
+            A::KindleSettings => {
+                reader.overlay = Overlay::None;
+                return Effect::KindleSettings;
+            }
             A::Appearance(tab) => {
                 self.pinned.get_or_insert_with(|| reader.position());
                 reader.overlay = Overlay::Appearance(tab);
@@ -640,6 +652,18 @@ impl App {
             }
         }
         Effect::None
+    }
+
+    pub fn apply_device_theme(&mut self, dark: bool) {
+        if self.state.reading.dark == dark {
+            return;
+        }
+        if let Some(reader) = &self.reader {
+            self.pinned.get_or_insert_with(|| reader.position());
+            self.reader_action(reader::Action::Theme(dark));
+        } else {
+            self.state.reading.set_dark(dark);
+        }
     }
 
     pub fn turn(&mut self, forward: bool) -> Effect {

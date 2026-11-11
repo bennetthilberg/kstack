@@ -27,6 +27,8 @@ pub struct State {
     pub settings: Settings,
     pub posts: BTreeMap<u64, PostState>,
     pub wpm: u32,
+    // Earlier versions saved the display experiment here under a different name.
+    #[serde(rename = "driver_dark_refresh")]
     pub driver_dark: bool,
 }
 
@@ -40,7 +42,7 @@ impl Default for State {
             settings: Settings::default(),
             posts: BTreeMap::new(),
             wpm: 230,
-            driver_dark: false,
+            driver_dark: true,
         }
     }
 }
