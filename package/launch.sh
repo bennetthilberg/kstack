@@ -52,6 +52,9 @@ trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
 printf '%s\n' "$$" >"$lock/launcher"
 
+# The Library runner brings Home back after the scriptlet exits. Let it
+# finish before we open the webview and take over the screen.
+sleep 2
 stop statusbar >/dev/null 2>&1 || :
 lipc-set-prop com.lab126.appmgrd start 'app://com.lab126.webview/?url=x' || exit 1
 count=0

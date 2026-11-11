@@ -2,6 +2,11 @@
 
 This list grows as each part of the reader is ready. The display test is ready now. The fixture reader and live preview are also on the Kindle.
 
+## Opening from the Kindle Library
+
+- [ ] Open `kstack` and give it a few seconds. Does it stay open on the sign-in page or Inbox?
+- [ ] Exit and open `kstack` again. Does the Kindle return to Home between launches?
+
 ## Display test
 
 Open `kstack display test` in the Kindle Library. Tap `Try A` to open software dark. Tap `Try B` to open driver dark.

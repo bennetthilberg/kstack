@@ -16,6 +16,8 @@ The package installs on the Kindle Paperwhite with KPM 0.2.4. The Kindle has a d
 
 The Kindle submitted the first fixture frame in about 300 to 530 ms after the font cache was ready. These runs missed the 300 ms binary-start budget. The first font scan took longer. The test uses an SSH launch of the Library script, so it does not measure the time from a physical tap to visible ink.
 
+The live reader, fixture reader, and display test all stayed open after the Kindle's Library runner launched them. Exit in the live reader and display test returned to Home with the status bar.
+
 KPM 0.2.4 sometimes fails to resolve a same-version local reinstall while the package is present. Uninstall and install worked on this device. A real uninstall clears the Substack session. It keeps the local reading data.
 
 The preview uses software dark by default. The Diagnostics screen lets you try driver dark. Use the display test to compare the two modes on the panel.

@@ -19,13 +19,13 @@ Bookerly has Regular, Italic, Bold, and BoldItalic faces. Amazon Ember has Regul
 
 ## Display
 
-The launcher opens the blank stock webview and stops the status bar. The display test then takes the touchscreen and writes directly to the framebuffer. The Kindle accepted all eight waveform requests. A waveform controls how the e-ink panel changes its pixels.
+The launcher gives the Kindle Library two seconds to finish returning to Home. It then stops the status bar and opens a blank Kindle webview. Starting the webview too early lets Home come back over kstack. The display test takes the touchscreen and writes directly to the framebuffer. The Kindle accepted all eight waveform requests. A waveform controls how the e-ink panel changes its pixels.
 
 Test A inverts pixels in the app. Test B sends normal pixels and asks the display driver to invert them. The driver accepted grayscale mode 2 for B. Both tests render the same text and controls. The test card uses a photo from [NASA's Apollo 17 mission](https://commons.wikimedia.org/wiki/File:The_Earth_seen_from_Apollo_17.jpg).
 
 The launcher returned to the stock home app after an Exit tap and after `SIGKILL` stopped the display test. The status bar restarted, grayscale returned to 1, and the driver flag for fast updates returned to its original value. The same test process survived a sleep and wake cycle. It released the touchscreen on sleep and drew the page again after wake.
 
-From an SSH launch of the Library script, the test card submitted its first frame in about 1.29 seconds. The blank webview took 990 ms, and the binary took 297 ms. This timing starts when the script runs. The time from a physical Library tap to visible ink is still unknown.
+Before the launcher added the wait, an SSH test submitted the first display test frame in about 1.29 seconds. The blank webview took 990 ms, and the binary took 297 ms. The wait now adds two seconds. The time from a physical Library tap to visible ink is still unknown.
 
 The USB link stayed up during the tests. The display test exits if the Kindle reports `usbConfigured`. Whether plugging in a cable takes away `/mnt/us` is still unknown.
 
