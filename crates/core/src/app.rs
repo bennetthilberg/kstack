@@ -38,6 +38,14 @@ enum Layout {
     Reader(reader::Layout),
 }
 
+pub struct PreparedPage {
+    article: u64,
+    page: usize,
+    settings: crate::paginate::Reading,
+    frame: Frame,
+    layout: reader::Layout,
+}
+
 pub struct App {
     pub library: Library,
     pub reader: Option<Reader>,
@@ -83,23 +91,74 @@ impl App {
     }
 
     pub fn render(&mut self) -> Frame {
+        self.render_prepared(None)
+    }
+
+    pub fn prepare_next_page(&mut self) -> Option<PreparedPage> {
+        let reader = self.reader.as_mut()?;
+        let page = reader.page + 1;
+        if page == reader.pages.len()
+            || !matches!(reader.overlay, Overlay::None)
+            || reader.preview.is_some()
+        {
+            return None;
+        }
+        let old_page = std::mem::replace(&mut reader.page, page);
+        let server_progress = reader.server_progress.take();
         let mut frame = Frame::new(self.frame.width, self.frame.height);
-        self.layout = if let Some(reader) = &self.reader {
-            Layout::Reader(reader::render(
-                &mut frame,
-                &mut self.gfx,
-                reader,
-                &self.images,
-            ))
-        } else {
-            Layout::Library(library::render_with_images(
-                &mut frame,
-                &mut self.gfx,
-                &self.library,
-                self.thumbnails.as_ref(),
-                Some(&self.images),
-            ))
+        let layout = reader::render_page(&mut frame, &mut self.gfx, reader, &self.images, false);
+        reader.page = old_page;
+        reader.server_progress = server_progress;
+        Some(PreparedPage {
+            article: reader.article.id,
+            page,
+            settings: reader.settings.clone(),
+            frame,
+            layout,
+        })
+    }
+
+    pub fn render_prepared(&mut self, prepared: Option<PreparedPage>) -> Frame {
+        let (mut frame, layout) = match (&self.reader, prepared) {
+            (Some(reader), Some(mut prepared))
+                if reader.article.id == prepared.article
+                    && reader.page == prepared.page
+                    && reader.settings == prepared.settings
+                    && matches!(reader.overlay, Overlay::None)
+                    && reader.preview.is_none()
+                    && reader.server_progress.is_none() =>
+            {
+                reader::footer_text(
+                    &mut crate::ui::components::Painter {
+                        frame: &mut prepared.frame,
+                        gfx: &mut self.gfx,
+                    },
+                    reader,
+                );
+                (prepared.frame, Layout::Reader(prepared.layout))
+            }
+            (reader, _) => {
+                let mut frame = Frame::new(self.frame.width, self.frame.height);
+                let layout = if let Some(reader) = reader {
+                    Layout::Reader(reader::render(
+                        &mut frame,
+                        &mut self.gfx,
+                        reader,
+                        &self.images,
+                    ))
+                } else {
+                    Layout::Library(library::render_with_images(
+                        &mut frame,
+                        &mut self.gfx,
+                        &self.library,
+                        self.thumbnails.as_ref(),
+                        Some(&self.images),
+                    ))
+                };
+                (frame, layout)
+            }
         };
+        self.layout = layout;
         let theme = if !self.state.reading.dark {
             Theme::Light
         } else if self.driver_dark {

@@ -19,6 +19,21 @@ Copy `out/kstack.kpkg` to the root of the Kindle drive. On the Kindle, run the f
 
 Open `kstack` in the Kindle Library. The Kindle must support `kindlehf`. The package includes its fallback fonts in the binary.
 
+If KPM 0.2.4 reports a dependency graph error while updating a copy that's already installed, exit kstack. Run the install hook from the new package you built:
+
+```sh
+(
+    set -e
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' EXIT
+    tar -xzf /mnt/us/kstack.kpkg -C "$stage"
+    cd "$stage"
+    sh install.sh upgrade
+)
+```
+
+This replaces the app files and keeps your sign-in and reading data. KPM still lists the old package version; kstack shows the running version in Settings.
+
 ## Sign in
 
 Open the laptop address shown on the Kindle from a computer on the same Wi-Fi. Follow the instructions on that page. The browser sends the Substack session cookie to the Kindle over local HTTP without encryption. Use a network that you trust.

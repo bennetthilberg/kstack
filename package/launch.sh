@@ -7,7 +7,15 @@ export DISPLAY=${DISPLAY:-:0}
 
 if [ "${1:-}" != "--detached" ]; then
     read -r launched _ </proc/uptime
-    setsid sh "$0" --detached "$launched" "${1:---reader}" </dev/null >/dev/null 2>&1 &
+    runner=
+    parent=$PPID
+    while [ "${parent:-1}" -gt 1 ]; do
+        case "$(readlink "/proc/$parent/exe" 2>/dev/null)" in
+            */sh_integration_launcher) runner=$parent; break ;;
+        esac
+        parent=$(awk '$1 == "PPid:" { print $2 }' "/proc/$parent/status" 2>/dev/null)
+    done
+    setsid sh "$0" --detached "$launched" "${1:---reader}" "$runner" </dev/null >/dev/null 2>&1 &
     exit 0
 fi
 
@@ -52,23 +60,34 @@ trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
 printf '%s\n' "$$" >"$lock/launcher"
 
-# The Library runner brings Home back after the scriptlet exits. Let it
-# finish before we open the webview and take over the screen.
-sleep 2
-stop statusbar >/dev/null 2>&1 || :
-lipc-set-prop com.lab126.appmgrd start 'app://com.lab126.webview/?url=x' || exit 1
+runner=${4:-}
+seen_runner=
+if [ -z "$runner" ]; then
+    lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home || exit 1
+fi
 count=0
-until [ "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" = com.lab126.webview ]; do
-    if [ "$count" -ge 60 ]; then
-        echo "The Kindle did not open the blank webview."
-        exit 1
-    fi
+while [ "$count" -lt 90 ]; do
+    active=$(lipc-get-prop -sq com.lab126.appmgrd activeApp 2>/dev/null)
+    case "$active" in
+        tech.hackerdude.shell_integration.launcher) seen_runner=1 ;;
+        com.lab126.KPPMainApp|com.lab126.booklet.home)
+            # The runner can report Home before its own launch is active.
+            # Wait for its return to Home, not for the Home we started from.
+            if [ -z "$runner" ] || [ -n "$seen_runner" ] || ! kill -0 "$runner" 2>/dev/null; then
+                break
+            fi ;;
+    esac
     usleep 50000
     count=$((count + 1))
 done
+if [ "$count" -ge 90 ]; then
+    echo "The Kindle did not return to Home after opening the tile."
+    exit 1
+fi
+stop statusbar >/dev/null 2>&1 || :
 
 read -r ready _ </proc/uptime
-echo "Uptime at launch: ${2:-unknown}. Webview ready: $ready."
+echo "Uptime at launch: ${2:-unknown}. Launcher handoff: $ready (${runner:+Library runner }${active})."
 "$app/kstack" "${3:---reader}" "$state" &
 child=$!
 printf '%s\n' "$child" >"$lock/pid"

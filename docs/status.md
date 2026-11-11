@@ -7,21 +7,27 @@ The package installs on the Kindle Paperwhite with KPM 0.2.4. The Kindle has a d
 | Display and sign-in probes | The display test returned to the Kindle home screen after an Exit tap and a forced kill. The owner comparison of the two dark modes is pending. |
 | Library screens | The Mac renderer draws seven library screens in both themes. The pixel tests cover all 14 images. |
 | Reader | The simulator opens the sample article and 39 public Substack fixtures. Tests cover pagination, footnotes, and position restore. The reader layouts still differ from the mockups in some line breaks and spacing. |
-| Kindle reader | The Kindle reopened the fixture to the same pixels after quitting and waking. A forced kill restored the stock home screen. The one-hour trial and physical display checks are pending. |
-| Live Substack | On a signed-in Kindle, Inbox and Saved loaded older pages as the reader swiped. History loaded from Substack. Saved and History showed the author when Substack supplied one. |
-| Comments, state, and downloads | The signed-in Kindle opened comments and a reply thread, downloaded an article with images, and reopened to the same pixels and reading position with Wi-Fi off. Sleep and wake kept the same page. The paid samples returned previews. Account changes were left off during this test. |
-| Package | KPM installed, uninstalled, and reinstalled the package. The reading state file kept the same contents. The one-day trial is pending. |
+| Kindle reader | The Kindle reopened the fixture to the same pixels after quitting and waking. Five sleep and wake cycles in a 79-second exercise kept the same page through stock redraws. A forced kill restored Home and its status bar. The one-hour trial and physical display checks are pending. |
+| Live Substack | Inbox, Saved, and History loaded on a signed-in Kindle. The Kindle opened a paid article using the account's existing access, reached page nine of nine, and reopened the last page offline. |
+| Comments, state, and downloads | The signed-in Kindle opened comments and a reply thread, downloaded an article with images, and reopened to the same pixels and reading position with Wi-Fi off. Sleep and wake kept the same page. Account writes were left off during these tests. |
+| Package | The first package passed install, uninstall, and reinstall. KPM 0.2.4 rejected the local update to 0.1.1. The in-place install hook replaced the package files and kept the same session, reading state, and cached lists. The one-day trial is pending. |
 
 ## Timing and compatibility
 
-The Kindle submitted the first fixture frame in about 300 to 530 ms after the font cache was ready. These runs missed the 300 ms binary-start budget. The first font scan took longer. The test uses an SSH launch of the Library script, so it does not measure the time from a physical tap to visible ink.
+The new Library handoff submitted the first fixture frame in 2.2 to 3.3 seconds, down from 3.6 to 4.8 seconds. It no longer opens a webview. The slowest launch still missed the three-second target. Loading and laying out extra fixture articles took 669 ms from binary start in the last timing run. That run is separate from opening the live Inbox from disk.
+
+The Kindle timing run measured 20–28 ms for forward article turns, 29–40 ms for back turns, 44–54 ms for list turns, and 66 ms to change font size. The full paid post took 489 ms from the worker handing the response to the reader until the first frame was submitted. The app peaked near 20 MB of resident memory in the fixture run. The binary is about 8.4 MB.
+
+These times stop when the display driver gets the frame. They do not measure when the ink has settled. To record timings for a new fixture run, set `KSTACK_TIMINGS=1` when launching `/mnt/us/kstack/launch.sh --reader`.
 
 The live reader, fixture reader, and display test all stayed open after the Kindle's Library runner launched them. Exit in the live reader and display test returned to Home with the status bar.
+
+After starting with Wi-Fi off, tapping the banner turned it back on. kstack waited for the Kindle to connect and then refreshed the signed-in Inbox.
 
 On the Paperwhite, the live sign-in QR code decoded from the framebuffer on repeated launches and after sleep and wake. The live reader, fixture reader, and display test kept every pixel through stock redraws. A forced stop of the fixture reader removed the cover and returned to Home.
 
 Normal reading margins now leave about 3% of the screen width on each side. The Kindle test checked the text on an article page, and the gear in the main menu opened Settings.
 
-KPM 0.2.4 sometimes fails to resolve a same-version local reinstall while the package is present. Uninstall and install worked on this device. A real uninstall clears the Substack session. It keeps the local reading data.
+Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The preview uses software dark by default. The Diagnostics screen lets you try driver dark. Use the display test to compare the two modes on the panel.

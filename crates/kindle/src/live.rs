@@ -23,7 +23,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -38,7 +38,12 @@ type Outcome<T> = Result<T, String>;
 enum Job {
     Start,
     Feed(Tab, Option<String>, bool),
-    Article(u64, bool, bool),
+    Article {
+        id: u64,
+        download: bool,
+        images: bool,
+        refresh_preview: bool,
+    },
     Send(String),
     Complete(String, String),
     Import(String, Sender<bool>),
@@ -63,6 +68,15 @@ enum Done {
     Comments(Outcome<Vec<Comment>>),
     Linked(String, Outcome<Article>),
     Expiry(bool),
+}
+
+enum Background {
+    Thumbnail(String),
+    Photos {
+        id: u64,
+        urls: VecDeque<String>,
+        complete: bool,
+    },
 }
 
 enum Panel {
@@ -152,7 +166,7 @@ impl Live {
             link_from: None,
         };
         if let Some(id) = open {
-            live.fetch(id, false, true);
+            live.fetch(id, false, true, false);
         }
         live
     }
@@ -367,18 +381,33 @@ impl Live {
                 if app.library.connection != Connection::Online && !post_path(id).is_file() {
                     return;
                 }
-                self.fetch(id, false, true);
+                self.fetch(
+                    id,
+                    false,
+                    true,
+                    app.library.connection == Connection::Online,
+                );
             }
-            Effect::Refresh if self.signed_in => {
-                if let Some(feed) = self.deferred.take() {
+            Effect::Refresh => {
+                if app.library.connection == Connection::WifiOff {
+                    let enabled = Command::new("lipc-set-prop")
+                        .args(["com.lab126.cmd", "wirelessEnable", "1"])
+                        .status()
+                        .is_ok_and(|status| status.success());
+                    if !enabled {
+                        return;
+                    }
+                    app.library.connection = Connection::Offline;
+                    let jobs = self.jobs.clone();
+                    thread::spawn(move || restart_when_wifi_connects(jobs));
+                    return;
+                }
+                if !self.signed_in {
+                    let _ = self.jobs.send(Job::Start);
+                } else if let Some(feed) = self.deferred.take() {
                     self.apply_feed(app, Tab::Inbox, feed);
                     app.library.page = 0;
                 } else {
-                    if app.library.connection == Connection::WifiOff {
-                        let _ = Command::new("lipc-set-prop")
-                            .args(["com.lab126.cmd", "wirelessEnable", "1"])
-                            .status();
-                    }
                     self.request_feeds(app.library.settings.hide_media);
                 }
             }
@@ -396,7 +425,12 @@ impl Live {
                         item.downloaded = false;
                     }
                 } else {
-                    self.fetch(id, true, app.library.settings.download_images);
+                    self.fetch(
+                        id,
+                        true,
+                        app.library.settings.download_images,
+                        app.library.connection == Connection::Online,
+                    );
                 }
             }
             Effect::BulkDownload => {
@@ -529,7 +563,12 @@ impl Live {
         if let Some(id) = batch.waiting.pop_front() {
             batch.current = Some(id);
             app.library.downloads = Some((batch.finished + 1, batch.total));
-            self.fetch(id, true, app.library.settings.download_images);
+            self.fetch(
+                id,
+                true,
+                app.library.settings.download_images,
+                app.library.connection == Connection::Online,
+            );
         } else {
             self.batch = None;
             app.library.downloads = None;
@@ -613,9 +652,14 @@ impl Live {
         let _ = store::write(&feed_path(tab), &self.feeds[tab as usize]);
     }
 
-    fn fetch(&mut self, id: u64, download: bool, images: bool) {
+    fn fetch(&mut self, id: u64, download: bool, images: bool, refresh_preview: bool) {
         if self.pending.insert(id) {
-            let _ = self.jobs.send(Job::Article(id, download, images));
+            let _ = self.jobs.send(Job::Article {
+                id,
+                download,
+                images,
+                refresh_preview,
+            });
         }
     }
 
@@ -705,7 +749,9 @@ impl Live {
                     }
                 }
                 Done::Session(Err(_)) => {
-                    app.library.connection = Connection::Offline;
+                    if app.library.connection != Connection::WifiOff {
+                        app.library.connection = Connection::Offline;
+                    }
                     if app.library.lists.iter().all(Vec::is_empty) {
                         self.open_auth();
                     }
@@ -771,7 +817,9 @@ impl Live {
                     self.open_auth();
                 }
                 Done::Feed(Tab::Inbox, false, Err(_)) => {
-                    app.library.connection = Connection::Offline
+                    if app.library.connection != Connection::WifiOff {
+                        app.library.connection = Connection::Offline;
+                    }
                 }
                 Done::Feed(_, _, Err(_)) => {}
                 Done::Article(id, _, Err(error)) if error.starts_with("HTTP 401") => {
@@ -798,7 +846,9 @@ impl Live {
                 }
                 Done::Article(id, _, Err(_)) => {
                     self.pending.remove(&id);
-                    app.library.connection = Connection::Offline;
+                    if app.library.connection != Connection::WifiOff {
+                        app.library.connection = Connection::Offline;
+                    }
                     self.advance_batch(app, Some(id));
                 }
                 Done::Image(src, image) => {
@@ -865,7 +915,22 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
     let mut client = Client::new();
     let queue_path = Path::new(BASE).join("data/queue.json");
     let mut queue: Queue = store::read(&queue_path).unwrap_or_default();
-    while let Ok(job) = jobs.recv() {
+    let mut background = VecDeque::new();
+    loop {
+        let job = match jobs.try_recv() {
+            Ok(job) => job,
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                if let Some(task) = background.pop_front() {
+                    if !fetch_background(&mut client, &done, &mut background, task) {
+                        break;
+                    }
+                    continue;
+                }
+                let Ok(job) = jobs.recv() else { break };
+                job
+            }
+        };
         let result = match job {
             Job::Start => Done::Session(start(&mut client)),
             Job::Feed(tab, cursor, hide_media) => {
@@ -887,18 +952,22 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                     .and_then(|json| Feed::parse(&json, tab, hide_media).map_err(str::to_owned));
                 Done::Feed(tab, cursor.is_some(), feed)
             }
-            Job::Article(id, download, images) => {
-                let result: Outcome<Article> = store::read(&post_path(id))
-                    .map_err(|e| e.to_string())
-                    .or_else(|_| {
-                        let response = client
-                            .request(&format!("posts/by-id/{id}?allowMeteredUnlock=true"), None)?;
-                        let article = Article::from_response(&response)
-                            .ok_or("Substack returned an empty post.")?;
-                        store::write(&post_path(id), &article)
-                            .map_err(|_| "The post could not be stored.")?;
-                        Ok(article)
-                    });
+            Job::Article {
+                id,
+                download,
+                images,
+                refresh_preview,
+            } => {
+                let result: Outcome<Article> = match store::read::<Article>(&post_path(id)).ok() {
+                    Some(article) if !refresh_preview || !article.is_preview() => Ok(article),
+                    cached => fetch_article(&mut client, id)
+                        .and_then(|article| {
+                            store::write(&post_path(id), &article)
+                                .map_err(|_| "The post could not be stored.".to_owned())?;
+                            Ok(article)
+                        })
+                        .or_else(|error| cached.ok_or(error)),
+                };
                 let article = match result {
                     Ok(article) => article,
                     Err(error) => {
@@ -908,7 +977,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                         continue;
                     }
                 };
-                let photos: Vec<_> = article
+                let urls = article
                     .cover
                     .iter()
                     .chain(article.blocks.iter().filter_map(|block| {
@@ -918,28 +987,27 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                             None
                         }
                     }))
-                    .cloned()
-                    .collect();
+                    .take(if !images {
+                        0
+                    } else if download {
+                        usize::MAX
+                    } else {
+                        12
+                    })
+                    .map(|photo| photo.src.clone())
+                    .collect::<VecDeque<_>>();
                 if done.send(Done::Article(id, download, Ok(article))).is_err() {
                     break;
                 }
-                let mut complete = download;
-                for photo in photos.into_iter().take(if !images {
-                    0
-                } else if download {
-                    usize::MAX
-                } else {
-                    12
-                }) {
-                    if let Some(image) = picture(&mut client, &photo.src, false) {
-                        if done.send(Done::Image(photo.src, image)).is_err() {
-                            return;
-                        }
-                    } else {
-                        complete = false;
-                    }
+                if !urls.is_empty() {
+                    background.push_front(Background::Photos {
+                        id,
+                        urls,
+                        complete: download,
+                    });
+                    continue;
                 }
-                Done::Download(id, complete)
+                Done::Download(id, download)
             }
             Job::Send(email) => Done::Sent(client.request_code(&email)),
             Job::Complete(email, code) => Done::SignedIn(client.complete_code(&email, &code)),
@@ -1013,12 +1081,11 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
             }
             Job::Thumbnails(urls) => {
                 for url in urls {
-                    if let Some(image) = picture(&mut client, &url, true)
-                        && done
-                            .send(Done::Image(format!("thumb:{url}"), image))
-                            .is_err()
+                    if !background
+                        .iter()
+                        .any(|task| matches!(task, Background::Thumbnail(queued) if queued == &url))
                     {
-                        return;
+                        background.push_back(Background::Thumbnail(url));
                     }
                 }
                 continue;
@@ -1048,6 +1115,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 continue;
             }
             Job::Clear => {
+                background.clear();
                 queue.0.clear();
                 let _ = store::write(&queue_path, &queue);
                 let _ = std::fs::remove_file("/var/local/kstack/cookies.json");
@@ -1059,6 +1127,88 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
             break;
         }
     }
+}
+
+// Finish at most one image before looking for another reader action.
+fn fetch_background(
+    client: &mut Client,
+    done: &Sender<Done>,
+    background: &mut VecDeque<Background>,
+    task: Background,
+) -> bool {
+    match task {
+        Background::Thumbnail(url) => picture(client, &url, true).is_none_or(|image| {
+            done.send(Done::Image(format!("thumb:{url}"), image))
+                .is_ok()
+        }),
+        Background::Photos {
+            id,
+            mut urls,
+            mut complete,
+        } => {
+            if let Some(url) = urls.pop_front() {
+                if let Some(image) = picture(client, &url, false) {
+                    if done.send(Done::Image(url, image)).is_err() {
+                        return false;
+                    }
+                } else {
+                    complete = false;
+                }
+            }
+            if urls.is_empty() {
+                done.send(Done::Download(id, complete)).is_ok()
+            } else {
+                background.push_front(Background::Photos { id, urls, complete });
+                true
+            }
+        }
+    }
+}
+
+fn fetch_article(client: &mut Client, id: u64) -> Outcome<Article> {
+    let response = client.request(&format!("posts/by-id/{id}?allowMeteredUnlock=false"), None)?;
+    let article = Article::from_response(&response)
+        .filter(|article| article.id == id)
+        .ok_or("Substack returned an empty post.")?;
+    if !article.is_preview() {
+        return Ok(article);
+    }
+    let root = response.get("result").unwrap_or(&response);
+    let post = root.get("post").unwrap_or(root);
+    let publication = root.get("publication").or_else(|| post.get("publication"));
+    let subdomain = publication
+        .and_then(|publication| publication["subdomain"].as_str())
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 63
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    let slug = post["slug"].as_str().filter(|slug| !slug.is_empty());
+    // The central reader can return a preview even when the subscription
+    // works on the publication itself. Let the publication check access.
+    if let (Some(subdomain), Some(slug)) = (subdomain, slug) {
+        let slug = utf8_percent_encode(slug, NON_ALPHANUMERIC);
+        let url = format!(
+            "https://{subdomain}.substack.com/api/v1/posts/{slug}?allowMeteredUnlock=false"
+        );
+        if let Ok(published) = client.public_json(&url)
+            && let Some(candidate) = Article::from_response(&published)
+            && candidate.id == id
+        {
+            if !candidate.is_preview() {
+                return Ok(candidate);
+            }
+            if Article::has_longer_body(&published, &response)
+                && let Ok(preview) = client.public_preview(&url)
+                && let Some(full) = Article::from_paid_comparison(&published, &preview)
+            {
+                return Ok(full);
+            }
+        }
+    }
+    Ok(article)
 }
 
 fn send_change(client: &mut Client, entry: Entry) -> Outcome<()> {
@@ -1204,6 +1354,9 @@ fn draw_panel(frame: &mut Frame, gfx: &mut kstack_core::ui::Graphics, panel: &Pa
 }
 
 fn start(client: &mut Client) -> Outcome<bool> {
+    if lipc("com.lab126.cmd", "wirelessEnable").as_deref() == Some("0") {
+        return Err("Wi-Fi is off.".into());
+    }
     prune_images();
     let file = Path::new(BASE).join("session.txt");
     if let Ok(cookie) = std::fs::read_to_string(&file) {
@@ -1218,6 +1371,27 @@ fn start(client: &mut Client) -> Outcome<bool> {
         return Ok(false);
     }
     client.logged_in()
+}
+
+fn restart_when_wifi_connects(jobs: Sender<Job>) {
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(500));
+        if lipc("com.lab126.wifid", "cmState").as_deref() == Some("CONNECTED") {
+            break;
+        }
+    }
+    let _ = jobs.send(Job::Start);
+}
+
+fn lipc(service: &str, property: &str) -> Option<String> {
+    let output = Command::new("lipc-get-prop")
+        .args(["-q", service, property])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn import(client: &mut Client, cookie: &str) -> Outcome<()> {

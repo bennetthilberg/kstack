@@ -115,10 +115,9 @@ impl Feed {
                 .unwrap_or_default()
                 .clamp(0.0, 1.0) as f32;
             let preview = string(&["audience"]) == "only_paid"
-                && (value(&["is_preview", "free_unlock_required", "hidden"])
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                    || field(post, &["truncated_body_text"]).is_some());
+                && ["is_preview", "free_unlock_required", "hidden"]
+                    .iter()
+                    .any(|key| value(&[key]).and_then(Value::as_bool) == Some(true));
             items.push(ListItem {
                 id,
                 title: string(&["title"]).into(),

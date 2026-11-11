@@ -19,9 +19,9 @@ Bookerly has Regular, Italic, Bold, and BoldItalic faces. Amazon Ember has Regul
 
 ## Display
 
-The launcher gives the Kindle Library two seconds to finish returning to Home. It then stops the status bar and opens a blank Kindle webview. Starting the webview too early lets Home come back over kstack.
+The reader launcher waits for the Kindle Library runner to return to Home, then stops the status bar. kstack places an empty X11 window above Home to block stock redraws. The window draws nothing of its own. kstack takes the touchscreen and writes straight to the framebuffer. It hides the window during sleep so the Kindle can show its screensaver. On wake it puts the window back and redraws. If kstack dies, X11 removes the window when the connection closes.
 
-The webview can still repaint after it opens. kstack places an empty X11 window above it to block that repaint. The window draws nothing of its own. kstack takes the touchscreen and writes straight to the framebuffer. It hides the window during sleep so the Kindle can show its screensaver. On wake it puts the window back and redraws. If kstack dies, X11 removes the window when the connection closes.
+The standalone display test still uses a blank Kindle webview. The reader no longer needs it.
 
 The Kindle accepted all eight waveform requests in the display test. A waveform controls how the e-ink panel changes its pixels.
 
@@ -29,7 +29,7 @@ Test A inverts pixels in the app. Test B sends normal pixels and asks the displa
 
 The launcher returned to the stock home app after an Exit tap and after `SIGKILL` stopped the display test. The status bar restarted, grayscale returned to 1, and the driver flag for fast updates returned to its original value. The same test process survived a sleep and wake cycle. It released the touchscreen on sleep and drew the page again after wake.
 
-Before the launcher added the wait, an SSH test submitted the first display test frame in about 1.29 seconds. The blank webview took 990 ms, and the binary took 297 ms. The wait now adds two seconds. The time from a physical Library tap to visible ink is still unknown.
+The Library runner submitted the first fixture frame in 2.2 to 3.3 seconds with the new reader launcher, compared with 3.6 to 4.8 seconds with the old one. These figures end when the driver receives the frame. The time from a physical Library tap to visible ink is still unknown.
 
 The USB link stayed up during the tests. The display test exits if the Kindle reports `usbConfigured`. Whether plugging in a cable takes away `/mnt/us` is still unknown.
 

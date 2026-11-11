@@ -162,10 +162,18 @@ impl Client {
         payload: Option<&Value>,
     ) -> Result<Value, String> {
         let url = Url::parse(&format!("{BASE}/{route}")).map_err(|_| "Invalid Substack URL.")?;
-        self.json(method, url, payload)
+        self.json(method, url, payload, true)
     }
 
     pub fn public_json(&mut self, endpoint: &str) -> Result<Value, String> {
+        self.public_request(endpoint, true)
+    }
+
+    pub fn public_preview(&mut self, endpoint: &str) -> Result<Value, String> {
+        self.public_request(endpoint, false)
+    }
+
+    fn public_request(&mut self, endpoint: &str, signed_in: bool) -> Result<Value, String> {
         let url = Url::parse(endpoint).map_err(|_| "Invalid publication URL.")?;
         if url.scheme() != "https"
             || !matches!(url.host(), Some(url::Host::Domain(host)) if host.contains('.') && !host.ends_with(".local"))
@@ -174,25 +182,33 @@ impl Client {
         {
             return Err("The publication needs a public HTTPS address.".into());
         }
-        self.json("GET", url, None)
+        self.json("GET", url, None, signed_in)
     }
 
-    fn json(&mut self, method: &str, url: Url, payload: Option<&Value>) -> Result<Value, String> {
+    fn json(
+        &mut self,
+        method: &str,
+        url: Url,
+        payload: Option<&Value>,
+        signed_in: bool,
+    ) -> Result<Value, String> {
         for retry_delay in [2, 4, 8, 16, 0] {
             self.throttle();
-            let cookie = self
-                .cookies
-                .get_request_values(&url)
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>()
-                .join("; ");
             let mut request = ureq::http::Request::builder()
                 .uri(url.as_str())
                 .method(method)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json");
-            if !cookie.is_empty() {
-                request = request.header("Cookie", cookie);
+            if signed_in {
+                let cookie = self
+                    .cookies
+                    .get_request_values(&url)
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if !cookie.is_empty() {
+                    request = request.header("Cookie", cookie);
+                }
             }
             let body = if let Some(payload) = payload {
                 request = request.header("Content-Type", "application/json");
@@ -207,13 +223,15 @@ impl Client {
                 .agent
                 .run(request)
                 .map_err(|_| "Substack request failed.")?;
-            let received = response
-                .headers()
-                .get_all("set-cookie")
-                .iter()
-                .filter_map(|value| value.to_str().ok())
-                .filter_map(|value| RawCookie::parse(value.to_owned()).ok());
-            self.cookies.store_response_cookies(received, &url);
+            if signed_in {
+                let received = response
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .filter_map(|value| RawCookie::parse(value.to_owned()).ok());
+                self.cookies.store_response_cookies(received, &url);
+            }
             let status = response.status().as_u16();
             if status == 429 && retry_delay > 0 {
                 drop(response);

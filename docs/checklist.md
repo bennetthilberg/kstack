@@ -32,8 +32,10 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 
 - [ ] Compare the text with a book in the stock reader at the same size. Does it look too thin, too heavy, too tight, or uneven?
 - [ ] Turn pages with taps and swipes in both directions. Do the tap zones work as you expect? Does the screen flash about as often as you want?
-- [ ] Open a footnote or tap an image. Can you get back to the same page?
-- [ ] Open `Aa` and change the size, margins, or theme. Can you keep your place as the page changes?
+- [x] Opened and closed an image on the Kindle. The page matched afterward.
+- [x] Changed font size in `Aa` on the Kindle. The simulator also checks that the same reading position survives reflow.
+- [x] Opened and closed a footnote in the simulator. The page matched afterward.
+- [ ] Check that the footnote number is easy to tap on the Kindle.
 - [ ] Quit partway through an article and reopen the test. Does the same page return?
 
 ## Live reader and package
@@ -42,6 +44,7 @@ Open `kstack` in the Library. Use the laptop sign-in page on the Kindle if Subst
 
 - [x] Opened Inbox, Saved, and History on a signed-in Kindle. Older Inbox and Saved pages loaded, and author names appeared in Saved and History.
 - [x] Downloaded a post and reopened it with Wi-Fi off. The text, pictures, and reading position matched. Sleep and wake kept the same page.
+- [x] Started with Wi-Fi off and tapped the banner. The Kindle reconnected and refreshed the signed-in Inbox.
 - [x] Opened Comments and a reply thread on the Kindle.
-- [ ] Verify full access with a paid post the account can read beyond the preview. The samples checked so far returned previews.
+- [x] Opened a paid post the account could already read. Reached page nine of nine and reopened it offline at the same spot.
 - [ ] Use the packaged reader for one day. Note any slow page turns, visible traces, missed taps, or places where you lose your position.

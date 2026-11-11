@@ -6,7 +6,7 @@ use crate::{
     screen::ScreenCover,
 };
 use kstack_core::{
-    app::{App, Effect},
+    app::{App, Effect, PreparedPage},
     demo,
     gfx::Rect,
     model::Connection,
@@ -25,6 +25,7 @@ const DATA: &str = "/mnt/us/kstack/data";
 
 pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     let started = Instant::now();
+    let timings = std::env::var_os("KSTACK_TIMINGS").is_some();
     ink::install_signals()?;
     let restore = framebuffer_state.to_owned();
     std::panic::set_hook(Box::new(move |error| {
@@ -85,6 +86,9 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     let mut page_turns = 0usize;
     let mut pending_write = false;
     let mut last_write = Instant::now();
+    let mut opening = None;
+    let mut next_page = None;
+    let mut prepare_after = Some(Instant::now() + Duration::from_millis(100));
     while !ink::EXIT.load(Ordering::Relaxed) {
         while let Ok(event) = power.events.try_recv() {
             eprintln!("Power event: {event}");
@@ -96,6 +100,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 sleeping = true;
                 finger = None;
                 feedback = None;
+                next_page = None;
+                prepare_after = None;
             } else if event.starts_with("outOfScreenSaver") && sleeping {
                 wake = Some(Instant::now() + Duration::from_millis(400));
             } else if event.starts_with("usbConfigured") {
@@ -113,6 +119,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             }
             cover.show()?;
             refresh(&mut app, &mut fb, Refresh::Full, None, live.as_mut())?;
+            prepare_after = Some(Instant::now() + Duration::from_millis(100));
             sleeping = false;
         }
         if ink::SNAPSHOT.swap(false, Ordering::Relaxed) {
@@ -125,16 +132,30 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             thread::sleep(Duration::from_millis(20));
             continue;
         }
-        if let Some(live) = live.as_mut()
-            && live.poll(&mut app)
-        {
-            refresh(&mut app, &mut fb, Refresh::Ui, None, Some(live))?;
-            pending_write = true;
+        if let Some(live) = live.as_mut() {
+            let before = reader_location(&app);
+            let started = Instant::now();
+            if live.poll(&mut app) {
+                next_page = None;
+                let after = reader_location(&app);
+                let opened = after.is_some_and(|(id, _)| before.map(|entry| entry.0) != Some(id));
+                let kind = if opened { Refresh::Full } else { Refresh::Ui };
+                refresh(&mut app, &mut fb, kind, None, Some(live))?;
+                prepare_after = Some(Instant::now() + Duration::from_millis(100));
+                if timings && opened {
+                    report("open, after worker response", started);
+                    if let Some(started) = opening.take() {
+                        report("open, including worker", started);
+                    }
+                }
+                pending_write = true;
+            }
         }
         match input.next()? {
             Some(Touch::Down(x, y)) => {
+                let started = Instant::now();
                 let position = logical(&app, x, y);
-                finger = Some((position, Instant::now()));
+                finger = Some((position, started));
                 let showing_auth = live.as_mut().is_some_and(|live| {
                     live.touch();
                     live.showing_auth()
@@ -150,16 +171,21 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     )?;
                     app.frame.invert_pixels(rect);
                     feedback = Some(rect);
+                    if timings {
+                        report("press feedback", started);
+                    }
                 }
             }
             Some(Touch::Move(x, y)) => {
                 if let Some((start, _)) = finger
                     && app.scrub(start, logical(&app, x, y).0)
                 {
+                    next_page = None;
                     refresh(&mut app, &mut fb, Refresh::Ui, None, live.as_mut())?;
                 }
             }
             Some(Touch::Up(x, y)) => {
+                let started = Instant::now();
                 let Some((start, down)) = finger.take() else {
                     continue;
                 };
@@ -183,6 +209,9 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     app.gesture(start, end, down.elapsed())
                 };
                 if !auth && let Some(live) = live.as_mut() {
+                    if timings && matches!(effect, Effect::Open(_)) {
+                        opening = Some(started);
+                    }
                     live.effect(&mut app, &effect);
                     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
                     let axis = if dx.abs() >= dy.abs() { dx } else { dy };
@@ -232,16 +261,44 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                         Refresh::Text
                     };
                 }
-                refresh(
+                refresh_prepared(
                     &mut app,
                     &mut fb,
                     refresh_kind,
                     feedback.take(),
                     live.as_mut(),
+                    next_page.take(),
                 )?;
+                prepare_after = Some(Instant::now() + Duration::from_millis(100));
+                if timings {
+                    if changed_article && current.is_some() {
+                        report("open from memory", started);
+                    } else if previous != current && current.is_some() {
+                        let forward = previous.zip(current).is_some_and(|(a, b)| b.1 > a.1);
+                        report(
+                            if forward {
+                                "article forward"
+                            } else {
+                                "article back"
+                            },
+                            started,
+                        );
+                    } else if page != app.library.page && current.is_none() {
+                        report("list page turn", started);
+                    } else if changing_appearance {
+                        report("appearance change", started);
+                    }
+                }
                 pending_write = true;
             }
-            None => thread::sleep(Duration::from_millis(5)),
+            None => {
+                if finger.is_none() && prepare_after.is_some_and(|time| Instant::now() >= time) {
+                    prepare_after = None;
+                    next_page = app.prepare_next_page();
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
         if pending_write && last_write.elapsed() >= Duration::from_secs(1) {
             save(&app, state_path);
@@ -251,6 +308,10 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     }
     save(&app, state_path);
     Ok(())
+}
+
+fn report(action: &str, started: Instant) {
+    eprintln!("Timing {action}: {} ms", started.elapsed().as_millis());
 }
 
 fn current_list(app: &App) -> bool {
@@ -292,12 +353,24 @@ fn refresh(
     feedback: Option<Rect>,
     live: Option<&mut Live>,
 ) -> Result<()> {
+    refresh_prepared(app, fb, kind, feedback, live, None)
+}
+
+fn refresh_prepared(
+    app: &mut App,
+    fb: &mut Framebuffer,
+    kind: Refresh,
+    feedback: Option<Rect>,
+    live: Option<&mut Live>,
+    prepared: Option<PreparedPage>,
+) -> Result<()> {
     let started = Instant::now();
-    let old = app.render();
+    let old = app.render_prepared(prepared);
     if let Some(live) = live {
         live.draw_auth(app);
     }
     let full = matches!(kind, Refresh::Full);
+    let text = matches!(kind, Refresh::Text);
     let night = app.driver_dark && app.state.reading.dark;
     let (wave, mode) = match (kind, night) {
         (Refresh::Full, true) => (8, true),
@@ -318,6 +391,28 @@ fn refresh(
             wave,
             mode,
         )?;
+    } else if text {
+        // One ink update avoids queuing a separate waveform for each
+        // paragraph and footer on the same page turn.
+        let rows = app.frame.changed_rows(&old);
+        let feedback = feedback.map(|r| r.y as usize..(r.y + r.h) as usize);
+        let rows = match (rows, feedback) {
+            (Some(a), Some(b)) => Some(a.start.min(b.start)..a.end.max(b.end)),
+            (a, b) => a.or(b),
+        };
+        if let Some(rows) = rows {
+            fb.draw(
+                &app.frame.pixels,
+                DeviceRect {
+                    x: 0,
+                    y: rows.start,
+                    w: fb.width,
+                    h: rows.len(),
+                },
+                wave,
+                mode,
+            )?;
+        }
     } else {
         let mut areas = app.frame.changed_regions(&old);
         if let Some(rect) = feedback {

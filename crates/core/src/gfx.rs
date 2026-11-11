@@ -277,6 +277,11 @@ impl Frame {
         let mut current: Option<Rect> = None;
         for y in (0..self.height).step_by(16) {
             let bottom = (y + 16).min(self.height);
+            let band = y * self.width..bottom * self.width;
+            if self.pixels[band.clone()] == last.pixels[band] {
+                regions.extend(current.take());
+                continue;
+            }
             let mut left = self.width;
             let mut right = 0;
             for x in (0..self.width).step_by(16) {
@@ -307,6 +312,18 @@ impl Frame {
         }
         regions.extend(current);
         regions
+    }
+
+    pub fn changed_rows(&self, last: &Self) -> Option<std::ops::Range<usize>> {
+        assert_eq!((self.width, self.height), (last.width, last.height));
+        let mut rows = self
+            .pixels
+            .chunks_exact(self.width)
+            .zip(last.pixels.chunks_exact(self.width))
+            .enumerate();
+        let top = rows.find(|(_, (a, b))| a != b)?.0;
+        let bottom = rows.rfind(|(_, (a, b))| a != b).map_or(top, |(y, _)| y) + 1;
+        Some(top..bottom)
     }
 }
 

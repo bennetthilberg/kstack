@@ -254,6 +254,16 @@ pub fn render(
     reader: &Reader,
     images: &HashMap<String, Bitmap>,
 ) -> Layout {
+    render_page(frame, gfx, reader, images, true)
+}
+
+pub(crate) fn render_page(
+    frame: &mut Frame,
+    gfx: &mut Graphics,
+    reader: &Reader,
+    images: &HashMap<String, Bitmap>,
+    footer: bool,
+) -> Layout {
     let mut painter = Painter { frame, gfx };
     let mut layout = Layout::default();
     let margin = reader.settings.margin();
@@ -378,28 +388,8 @@ pub fn render(
             }
         }
     }
-    if reader.settings.footer != 2 {
-        if reader.settings.footer == 0 {
-            let text = if reader.progress() >= 1.0 {
-                if matches!(reader.article.blocks.last(), Some(Block::Paywall)) {
-                    "Preview"
-                } else {
-                    "Finished"
-                }
-                .to_owned()
-            } else {
-                format!("{} min left", reader.minutes_left())
-            };
-            painter.label(margin, height - 38, &text, 14, 400, SECONDARY);
-        }
-        painter.right(
-            WIDTH - margin,
-            height - 38,
-            &format!("{} of {}", reader.page + 1, reader.pages.len()),
-            14,
-            400,
-            SECONDARY,
-        );
+    if footer {
+        footer_text(&mut painter, reader);
     }
     painter.frame.rect(Rect::new(0, height - 4, WIDTH, 4), FILL);
     painter.frame.rect(
@@ -467,6 +457,35 @@ pub fn render(
         }
     }
     layout
+}
+
+pub(crate) fn footer_text(p: &mut Painter<'_>, reader: &Reader) {
+    if reader.settings.footer == 2 {
+        return;
+    }
+    let margin = reader.settings.margin();
+    let y = p.frame.logical_height() - 38;
+    if reader.settings.footer == 0 {
+        let text = if reader.progress() >= 1.0 {
+            if matches!(reader.article.blocks.last(), Some(Block::Paywall)) {
+                "Preview"
+            } else {
+                "Finished"
+            }
+            .to_owned()
+        } else {
+            format!("{} min left", reader.minutes_left())
+        };
+        p.label(margin, y, &text, 14, 400, SECONDARY);
+    }
+    p.right(
+        WIDTH - margin,
+        y,
+        &format!("{} of {}", reader.page + 1, reader.pages.len()),
+        14,
+        400,
+        SECONDARY,
+    );
 }
 
 fn draw_line(

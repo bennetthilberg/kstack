@@ -69,24 +69,58 @@ pub struct Article {
 
 impl Article {
     pub fn from_response(value: &Value) -> Option<Self> {
+        Self::parse_response(value, false)
+    }
+
+    pub fn from_paid_comparison(signed_in: &Value, signed_out: &Value) -> Option<Self> {
+        let preview = Self::from_response(signed_out)?;
+        if !preview.is_preview() || !Self::has_longer_body(signed_in, signed_out) {
+            return None;
+        }
+        Self::parse_response(signed_in, true)
+            .filter(|article| article.id == preview.id && !article.is_preview())
+    }
+
+    pub fn has_longer_body(candidate: &Value, preview: &Value) -> bool {
+        let size = |value: &Value| {
+            let value = value.get("result").unwrap_or(value);
+            let post = value.get("post").unwrap_or(value);
+            post["body_html"].as_str().unwrap_or_default().len()
+        };
+        let preview_size = size(preview);
+        preview_size > 0 && size(candidate) > preview_size + (preview_size / 2).max(400)
+    }
+
+    fn parse_response(value: &Value, verified_body: bool) -> Option<Self> {
         let value = value.get("result").unwrap_or(value);
         let post = value.get("post").unwrap_or(value);
         let id = post.get("id")?.as_u64()?;
         let publication = value.get("publication").or_else(|| post.get("publication"));
         let text = |keys: &[&str]| -> String {
             keys.iter()
-                .find_map(|key| post.get(key).and_then(Value::as_str))
+                .find_map(|key| {
+                    post.get(key)
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                })
                 .unwrap_or_default()
                 .to_owned()
         };
-        let html = text(&["body_html", "bodyHtml", "truncated_body_text"]);
-        let preview = post.get("audience").and_then(Value::as_str) == Some("only_paid")
-            && (post
-                .get("truncated_body_text")
-                .is_some_and(|v| !v.is_null())
-                || post.get("hidden").and_then(Value::as_bool) == Some(true)
-                || post.get("is_preview").and_then(Value::as_bool) == Some(true));
-        let (mut blocks, footnotes) = parse(&html);
+        let body = text(&["body_html", "bodyHtml"]);
+        let excerpt = text(&["truncated_body_text"]);
+        let hidden = post["hidden"].as_bool();
+        let explicit_preview = ["is_preview", "free_unlock_required"].iter().any(|key| {
+            post[key].as_bool() == Some(true) || post["inboxItem"][key].as_bool() == Some(true)
+        });
+        let access = verified_body
+            || hidden == Some(false)
+            || value["subscription"]["membership_state"] == "subscribed";
+        let preview = post["audience"] == "only_paid"
+            && (hidden == Some(true)
+                || explicit_preview
+                || body.is_empty()
+                || (!access && !excerpt.is_empty()));
+        let (mut blocks, footnotes) = parse(if body.is_empty() { &excerpt } else { &body });
         if preview {
             blocks.push(Block::Paywall);
         }
@@ -139,6 +173,10 @@ impl Article {
             blocks,
             footnotes,
         })
+    }
+
+    pub fn is_preview(&self) -> bool {
+        matches!(self.blocks.last(), Some(Block::Paywall))
     }
 }
 

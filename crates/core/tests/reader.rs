@@ -2,12 +2,14 @@ use kstack_core::{
     DESIGN_HEIGHT, DESIGN_WIDTH,
     content::{self, Article, Block},
     demo,
+    gfx::Frame,
     paginate::{self, Item, Position, Reading},
     store::{self, State},
     text::Fonts,
+    ui::reader::{self, Action, Overlay},
 };
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 #[test]
 fn extracts_reading_blocks_and_notes() {
@@ -62,6 +64,84 @@ fn reopening_does_not_replace_the_saved_character_position() {
     state.posts.entry(2).or_default().position = position;
     let app = demo::app(state, DESIGN_WIDTH, DESIGN_HEIGHT, None);
     assert_eq!(app.state.posts[&2].position, position);
+}
+
+#[test]
+fn a_prepared_page_matches_a_fresh_draw_even_if_reading_speed_changes() {
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.open(2);
+    for _ in 0..3 {
+        let before = app.reader.as_ref().unwrap().page;
+        let prepared = app
+            .prepare_next_page()
+            .expect("The sample has another page.");
+        assert_eq!(app.reader.as_ref().unwrap().page, before);
+        app.turn(true);
+        app.reader.as_mut().unwrap().wpm = 124;
+        app.render_prepared(Some(prepared));
+        let prepared_pixels = app.frame.pixels.clone();
+        app.render();
+        assert_eq!(prepared_pixels, app.frame.pixels);
+    }
+}
+
+#[test]
+fn a_paid_body_can_keep_an_excerpt_without_becoming_a_preview() {
+    let opening = "<p>Here is the introduction.</p>";
+    let extra = "<p>Only paying readers receive the rest of the article.</p>".repeat(30);
+    let preview = serde_json::json!({
+        "post":{"id":12,"audience":"only_paid","hidden":true,
+            "body_html":opening,"truncated_body_text":"Here is the introduction."}
+    });
+    let mut paid = serde_json::json!({
+        "post":{"id":12,"audience":"only_paid","body_html":format!("{opening}{extra}"),
+            "truncated_body_text":"Here is the introduction."}
+    });
+    assert!(Article::from_response(&preview).unwrap().is_preview());
+    assert!(Article::from_paid_comparison(&preview, &preview).is_none());
+    let full = Article::from_paid_comparison(&paid, &preview).unwrap();
+    assert!(!full.is_preview());
+    assert_eq!(full.blocks.len(), 31);
+    paid["post"]["inboxItem"] = serde_json::json!({"is_preview":true});
+    assert!(Article::from_paid_comparison(&paid, &preview).is_none());
+}
+
+#[test]
+fn a_footnote_closes_to_the_same_reading_page() {
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.open(2);
+    let mut note = None;
+    for _ in 0..app.reader.as_ref().unwrap().pages.len() {
+        app.render();
+        let mut preview = Frame::new(DESIGN_WIDTH, DESIGN_HEIGHT);
+        let layout = reader::render(
+            &mut preview,
+            &mut app.gfx,
+            app.reader.as_ref().unwrap(),
+            &app.images,
+        );
+        if let Some((hit, _)) = layout
+            .hits
+            .iter()
+            .find(|(_, action)| *action == Action::Footnote(1))
+        {
+            note = Some((hit.x + hit.w / 2, hit.y + hit.h / 2));
+            break;
+        }
+        app.turn(true);
+    }
+    let tap = note.expect("The sample has a tappable footnote.");
+    let before = app.frame.pixels.clone();
+    app.gesture(tap, tap, Duration::from_millis(80));
+    assert!(matches!(
+        app.reader.as_ref().unwrap().overlay,
+        Overlay::Footnote { id: 1, .. }
+    ));
+    app.render();
+    assert_ne!(app.frame.pixels, before);
+    app.gesture((30, 30), (30, 30), Duration::from_millis(80));
+    app.render();
+    assert_eq!(app.frame.pixels, before);
 }
 
 #[test]

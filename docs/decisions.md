@@ -6,7 +6,9 @@ The mockups use a 1264 × 1680 canvas. On firmware 5.20.2, both the framebuffer 
 
 ## Display launcher
 
-The launcher opens a stock webview, but it can redraw after kstack starts. kstack puts an empty X11 window above it to block those draws. kstack still writes its own pixels straight to the framebuffer. The window goes away during sleep or when kstack exits, so the stock window manager can keep running. Use software dark for now because it supports the fast waveform for button presses. Revisit the default after the owner compares A and B.
+The launcher waits for the Library runner to return to Home. kstack puts an empty X11 window above Home so stock draws stay behind the reader. It still writes its own pixels straight to the framebuffer. The window goes away during sleep or when kstack exits, so the stock window manager can keep running. The older launcher opened a webview in between; leaving that step out saves a startup delay and avoids the webview's late repaint.
+
+Use software dark for now because it supports the fast waveform for button presses. Revisit the default after the owner compares A and B on the panel.
 
 ## Sign-in
 
