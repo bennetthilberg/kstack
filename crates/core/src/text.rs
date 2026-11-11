@@ -14,6 +14,10 @@ pub enum Face {
     Serif,
     Italic,
     Mono,
+    Literata,
+    LiterataItalic,
+    Custom,
+    CustomItalic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +98,9 @@ struct Run {
 
 pub struct Fonts {
     faces: Vec<Font>,
+    device_faces: Vec<(Face, u16, usize)>,
+    catalog: Vec<(String, std::path::PathBuf)>,
+    selected_family: Option<String>,
     shaper: ShapeContext,
     scaler: ScaleContext,
     runs: HashMap<(MetricsKey, String), Arc<Run>>,
@@ -113,6 +120,9 @@ impl Default for Fonts {
                 .into_iter()
                 .map(|data| Font::load(Cow::Borrowed(data)).expect("Bundled font"))
                 .collect(),
+            device_faces: Vec::new(),
+            catalog: Vec::new(),
+            selected_family: None,
             shaper: ShapeContext::new(),
             scaler: ScaleContext::new(),
             runs: HashMap::new(),
@@ -122,6 +132,174 @@ impl Default for Fonts {
 }
 
 impl Fonts {
+    pub fn load_device_faces(
+        &mut self,
+        roots: &[&std::path::Path],
+        cache: &std::path::Path,
+    ) -> usize {
+        use std::{path::PathBuf, time::UNIX_EPOCH};
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Inventory {
+            stamps: Vec<u64>,
+            paths: Vec<PathBuf>,
+            #[serde(default)]
+            catalog: Vec<(String, PathBuf)>,
+        }
+
+        let stamps: Vec<_> = roots
+            .iter()
+            .map(|root| {
+                std::fs::metadata(root)
+                    .and_then(|entry| entry.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |time| time.as_secs())
+            })
+            .collect();
+        let cached = crate::store::read::<Inventory>(cache)
+            .ok()
+            .filter(|inventory| inventory.stamps == stamps);
+        let scan = cached.is_none()
+            || cached
+                .as_ref()
+                .is_some_and(|inventory| inventory.catalog.is_empty());
+        if let Some(inventory) = &cached {
+            self.catalog = inventory.catalog.clone();
+        }
+        let paths = cached.filter(|_| !scan).map_or_else(
+            || {
+                roots
+                    .iter()
+                    .flat_map(|root| {
+                        std::fs::read_dir(root)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|entry| entry.path())
+                    })
+                    .collect()
+            },
+            |inventory| inventory.paths,
+        );
+        let mut matches = Vec::new();
+        for path in paths {
+            if self.add_device_face(&path, None, scan) {
+                matches.push(path);
+            }
+        }
+        if scan {
+            let _ = crate::store::write(
+                cache,
+                &Inventory {
+                    stamps,
+                    paths: matches.clone(),
+                    catalog: self.catalog.clone(),
+                },
+            );
+        }
+        if !matches.is_empty() {
+            self.runs.clear();
+            self.glyphs.clear();
+        }
+        matches.len()
+    }
+
+    pub fn families(&self) -> Vec<String> {
+        let mut names = vec![
+            "Amazon Ember".to_owned(),
+            "Bookerly".to_owned(),
+            "Literata".to_owned(),
+            "JetBrains Mono".to_owned(),
+        ];
+        names.extend(self.catalog.iter().map(|(name, _)| name.clone()));
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    pub fn select_family(&mut self, name: &str) {
+        if self.selected_family.as_deref() == Some(name) {
+            return;
+        }
+        self.device_faces
+            .retain(|(face, _, _)| !matches!(face, Face::Custom | Face::CustomItalic));
+        let files: Vec<_> = self
+            .catalog
+            .iter()
+            .filter(|(family, _)| family == name)
+            .map(|(_, path)| path.clone())
+            .collect();
+        for path in files {
+            self.add_device_face(&path, Some(name), false);
+        }
+        self.selected_family = Some(name.to_owned());
+        self.runs.clear();
+        self.glyphs.clear();
+    }
+
+    fn add_device_face(
+        &mut self,
+        path: &std::path::Path,
+        custom: Option<&str>,
+        catalog: bool,
+    ) -> bool {
+        use swash::{StringId, Style as FontStyle};
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
+            || std::fs::metadata(path).is_ok_and(|info| info.len() > 4_000_000)
+        {
+            return false;
+        }
+        let Ok(data) = std::fs::read(path) else {
+            return false;
+        };
+        let Some(font) = Font::load(Cow::Owned(data)) else {
+            return false;
+        };
+        let reference = font.reference();
+        let name = reference
+            .localized_strings()
+            .find_by_id(StringId::TypographicFamily, Some("en"))
+            .or_else(|| {
+                reference
+                    .localized_strings()
+                    .find_by_id(StringId::Family, Some("en"))
+            })
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        if catalog && !name.is_empty() {
+            self.catalog.push((name.clone(), path.to_owned()));
+        }
+        let attrs = reference.attributes();
+        let face = if custom == Some(name.as_str()) {
+            if attrs.style() == FontStyle::Italic {
+                Face::CustomItalic
+            } else {
+                Face::Custom
+            }
+        } else {
+            match (name.as_str(), attrs.style()) {
+                ("Amazon Ember", FontStyle::Normal) => Face::Ui,
+                ("Bookerly", FontStyle::Normal) => Face::Serif,
+                ("Bookerly", FontStyle::Italic) => Face::Italic,
+                _ => return false,
+            }
+        };
+        let weight = attrs.weight().0;
+        if self
+            .device_faces
+            .iter()
+            .any(|&(f, w, _)| f == face && w == weight)
+        {
+            return false;
+        }
+        self.device_faces.push((face, weight, self.faces.len()));
+        self.faces.push(font);
+        true
+    }
+
     fn shape(&mut self, text: &str, style: Style) -> Arc<Run> {
         let key = (
             MetricsKey {
@@ -138,7 +316,20 @@ impl Fonts {
             self.runs.clear();
         }
 
-        let primary = style.face as usize;
+        let primary = self
+            .device_faces
+            .iter()
+            .filter(|(face, _, _)| *face == style.face)
+            .min_by_key(|(_, weight, _)| weight.abs_diff(style.weight))
+            .map_or_else(
+                || match style.face {
+                    Face::Ui => 0,
+                    Face::Serif | Face::Literata | Face::Custom => 1,
+                    Face::Italic | Face::LiterataItalic | Face::CustomItalic => 2,
+                    Face::Mono => 3,
+                },
+                |(_, _, index)| *index,
+            );
         let mut spans: Vec<(usize, String)> = Vec::new();
         for letter in text.chars() {
             let available = |index: usize| self.faces[index].reference().charmap().map(letter) != 0;

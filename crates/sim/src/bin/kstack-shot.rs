@@ -38,12 +38,89 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let output = output.ok_or("Set --out to a PNG path.")?;
     let mut frame = Frame::new(DESIGN_WIDTH, DESIGN_HEIGHT);
-    library::render(
-        &mut frame,
-        &mut Graphics::default(),
-        &sim::library(&screen, fixtures.as_deref())?,
-        Some(&sim::thumbnails()),
-    );
+    match screen.as_str() {
+        "title-page" | "reader" | "reader-light" | "reader-chrome" | "aa" | "aa-layout"
+        | "footnote" | "link" | "end" | "blocks-1" | "blocks-2" => {
+            use kstack_core::{
+                demo,
+                paginate::{self, Item},
+                ui::reader::{self, Aa, Overlay, Reader},
+            };
+            let mut app = demo::app(Default::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+            let mut article = demo::article(&screen);
+            let settings = paginate::Reading {
+                dark: theme != Theme::Light,
+                ..Default::default()
+            };
+            let mut page = Reader::new(
+                article.clone(),
+                settings,
+                Default::default(),
+                &mut app.gfx,
+                840,
+            );
+            if screen == "end" {
+                page.pages[0].items.push(Item::End { y: 269 });
+            }
+            if article.title.is_empty() {
+                article.title = "Why the Lock-Keepers Left".into();
+                page.article = article;
+            }
+            page.overlay = match screen.as_str() {
+                "reader-chrome" => Overlay::Bars { origin: 0 },
+                "aa" => Overlay::Appearance(Aa::Text),
+                "aa-layout" => Overlay::Appearance(Aa::Layout),
+                "footnote" => Overlay::Footnote { id: 1, page: 0 },
+                "link" => Overlay::Link(
+                    "https://canaltrust.example/archive/reports/1998-efficiency-review.pdf".into(),
+                ),
+                _ => Overlay::None,
+            };
+            reader::render(&mut frame, &mut app.gfx, &page, &app.images);
+        }
+        "signin-email" | "signin-code" | "signin-handoff" => {
+            use kstack_core::ui::auth::{self, Auth, Screen};
+            let auth = Auth {
+                screen: match screen.as_str() {
+                    "signin-email" => Screen::Email,
+                    "signin-code" => Screen::Code,
+                    _ => Screen::Handoff,
+                },
+                email: "reader@example.com".into(),
+                code: "472".into(),
+                address: Some("http://192.168.1.42:8377".into()),
+                pin: Some(4729),
+                ..Auth::default()
+            };
+            auth::render(&mut frame, &mut Graphics::default(), &auth);
+        }
+        "comments" | "thread" => {
+            use kstack_core::{
+                model::Library,
+                ui::comments::{self, Comments},
+            };
+            let rows =
+                serde_json::from_str(include_str!("../../../../assets/mockup/comments.json"))?;
+            let mut view = Comments::new(rows);
+            if screen == "thread" {
+                view.root = Some(0);
+            }
+            let library = Library {
+                clock: "9:41".into(),
+                battery: 82,
+                ..Library::default()
+            };
+            comments::render(&mut frame, &mut Graphics::default(), &view, &library);
+        }
+        _ => {
+            library::render(
+                &mut frame,
+                &mut Graphics::default(),
+                &sim::library(&screen, fixtures.as_deref())?,
+                Some(&sim::thumbnails()),
+            );
+        }
+    }
     frame.finish(theme, quantize);
     if let Some(parent) = output
         .parent()

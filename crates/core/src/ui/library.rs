@@ -16,11 +16,15 @@ pub enum Action {
     Exit,
     Refresh,
     BulkDownload,
+    CancelDownload,
+    SignIn,
+    Ignore,
     Save(usize),
     Download(usize),
     Read(usize),
     Comments(usize),
     Setting(usize),
+    SettingChoice(usize, u8),
     Diagnostics,
 }
 
@@ -61,7 +65,10 @@ impl Row<'_> {
 
 fn pages(library: &Library) -> Vec<Vec<Row<'_>>> {
     let mut pages = vec![Vec::new()];
-    let capacity = if library.connection == Connection::Online {
+    let capacity = if library.connection == Connection::Online
+        && library.downloads.is_none()
+        && !library.session_expiring
+    {
         660
     } else {
         616
@@ -69,6 +76,8 @@ fn pages(library: &Library) -> Vec<Vec<Row<'_>>> {
     let mut used = 0;
     if library.tab == Tab::Inbox
         && library.connection == Connection::Online
+        && library.downloads.is_none()
+        && !library.session_expiring
         && let Some(item) = &library.continue_reading
     {
         pages[0].push(Row::Continue(item));
@@ -105,27 +114,69 @@ pub fn render(
     library: &Library,
     thumbnails: Option<&Bitmap>,
 ) -> Layout {
+    render_with_images(frame, gfx, library, thumbnails, None)
+}
+
+pub fn render_with_images(
+    frame: &mut Frame,
+    gfx: &mut Graphics,
+    library: &Library,
+    thumbnails: Option<&Bitmap>,
+    covers: Option<&std::collections::HashMap<String, Bitmap>>,
+) -> Layout {
     let mut painter = Painter { frame, gfx };
     let mut layout = Layout::default();
     status(&mut painter, library);
     if library.settings_open {
         settings(&mut painter, &mut layout, library);
+        if let Some(Menu::Setting(index)) = library.menu {
+            setting_sheet(&mut painter, &mut layout, index, library);
+        }
         return layout;
     }
     header(&mut painter, &mut layout, library);
-    let top = if library.connection == Connection::Online {
-        88
+    let banner = if let Some((done, total)) = library.downloads {
+        Some((
+            format!("Downloading {done} of {total}. Tap to stop."),
+            "download",
+            Action::CancelDownload,
+        ))
     } else {
-        let label = match library.connection {
-            Connection::WifiOff => "Wifi is off. Tap to turn it on.",
-            _ => "Offline. Showing what's on this Kindle.",
-        };
+        match library.connection {
+            Connection::Online if library.session_expiring => Some((
+                "Your Substack sign-in ends soon. Sign in again from the ⋯ menu.".into(),
+                "",
+                Action::Ignore,
+            )),
+            Connection::Online => None,
+            Connection::WifiOff => Some((
+                "Wifi is off. Tap to turn it on.".into(),
+                "wifioff",
+                Action::Refresh,
+            )),
+            Connection::Offline => Some((
+                "Offline. Showing what's on this Kindle.".into(),
+                "wifioff",
+                Action::Refresh,
+            )),
+        }
+    };
+    let top = if let Some((label, icon, action)) = banner {
         painter.frame.rect(Rect::new(0, 88, WIDTH, 44), FILL);
-        painter.icon(32, 101, "wifioff", 18, INK);
-        painter.label(60, 100, label, 15, 600, INK);
+        painter.icon(32, 101, icon, 18, INK);
+        painter.label(
+            if icon.is_empty() { 32 } else { 60 },
+            100,
+            &label,
+            15,
+            600,
+            INK,
+        );
         painter.rule(0, 131, WIDTH);
-        layout.add(Rect::new(0, 88, WIDTH, 44), Action::Refresh);
+        layout.add(Rect::new(0, 88, WIDTH, 44), action);
         132
+    } else {
+        88
     };
     let pages = pages(library);
     layout.pages = pages.len();
@@ -141,7 +192,22 @@ pub fn render(
             Row::Post(index, item) => {
                 let images = library.settings.thumbnails.then_some(thumbnails).flatten();
                 let dim = library.connection != Connection::Online && !item.downloaded;
-                article_row(&mut painter, y, item, library.reading_speed, images, dim);
+                let cover = library
+                    .settings
+                    .thumbnails
+                    .then_some(covers)
+                    .flatten()
+                    .zip(item.cover_url.as_deref())
+                    .and_then(|(covers, url)| covers.get(&format!("thumb:{url}")));
+                article_row(
+                    &mut painter,
+                    y,
+                    item,
+                    library.reading_speed,
+                    images,
+                    cover,
+                    dim,
+                );
                 layout.add(Rect::new(0, y, WIDTH, 132), Action::Post(*index));
             }
         }
@@ -175,7 +241,7 @@ pub fn render(
     layout
 }
 
-fn status(p: &mut Painter<'_>, library: &Library) {
+pub(super) fn status(p: &mut Painter<'_>, library: &Library) {
     p.label(32, 4, &library.clock, 14, 500, SECONDARY);
     let charge = format!("{}%", library.battery);
     let width = p
@@ -290,6 +356,7 @@ pub fn article_row(
     item: &ListItem,
     speed: u32,
     thumbnails: Option<&Bitmap>,
+    cover: Option<&Bitmap>,
     dim: bool,
 ) {
     let thumb = item
@@ -297,7 +364,12 @@ pub fn article_row(
         .filter(|index| (1..=6).contains(index))
         .zip(thumbnails)
         .filter(|_| !dim);
-    let width = if thumb.is_some() { 456 } else { 568 };
+    let cover = cover.filter(|_| !dim);
+    let width = if thumb.is_some() || cover.is_some() {
+        456
+    } else {
+        568
+    };
     let secondary_title = item.finished || dim;
     let style = Style::ui(
         21,
@@ -390,7 +462,20 @@ pub fn article_row(
         }
         p.label(x, foot, label, 15, 400, SECONDARY);
     }
-    if let Some((index, atlas)) = thumb {
+    if let Some(cover) = cover {
+        let side = cover.width.min(cover.height) as i32;
+        p.frame.bitmap(
+            Rect::new(508, y + 20, 92, 92),
+            cover,
+            Rect::new(
+                (cover.width as i32 - side) / 2,
+                (cover.height as i32 - side) / 2,
+                side,
+                side,
+            ),
+            None,
+        );
+    } else if let Some((index, atlas)) = thumb {
         p.frame.bitmap(
             Rect::new(508, y + 20, 92, 92),
             atlas,
@@ -404,10 +489,11 @@ pub fn article_row(
 fn menu_sheet(p: &mut Painter<'_>, layout: &mut Layout, library: &Library, menu: Menu) {
     let row = match menu {
         Menu::Row(index) => library.items().get(index).map(|item| (index, item)),
-        Menu::Main => None,
+        Menu::Main | Menu::Setting(_) => None,
     };
     let metadata_height = if row.is_some() { 62 } else { 0 };
-    let height = 24 + metadata_height + 4 * 60 + 24;
+    let extra = usize::from(row.is_none() && library.session_expiring);
+    let height = 24 + metadata_height + (4 + extra as i32) * 60 + 24;
     let mut y = p.sheet(height);
     layout.hits.clear();
     layout.add(Rect::new(0, 0, WIDTH, y - 24), Action::Close);
@@ -463,7 +549,7 @@ fn menu_sheet(p: &mut Painter<'_>, layout: &mut Layout, library: &Library, menu:
         let download = library
             .pending_downloads
             .map(|count| format!("{count} posts"));
-        let items = [
+        let mut items = vec![
             (
                 "refresh",
                 "Refresh",
@@ -477,8 +563,11 @@ fn menu_sheet(p: &mut Painter<'_>, layout: &mut Layout, library: &Library, menu:
                 Action::BulkDownload,
             ),
             ("gear", "Settings", None, Action::Settings),
-            ("exit", "Exit kstack", None, Action::Exit),
         ];
+        if library.session_expiring {
+            items.push(("refresh", "Sign in again", None, Action::SignIn));
+        }
+        items.push(("exit", "Exit kstack", None, Action::Exit));
         sheet_rows(p, layout, y, &items);
     }
 }
@@ -496,6 +585,48 @@ fn sheet_rows(
     }
 }
 
+fn setting_sheet(p: &mut Painter<'_>, layout: &mut Layout, index: usize, library: &Library) {
+    let (title, entries, selected): (_, &[(u8, &str)], _) = match index {
+        2 => (
+            "Download automatically",
+            &[
+                (0, "Off"),
+                (1, "Saved posts"),
+                (2, "Saved posts and the newest 20"),
+            ],
+            library.settings.automatic_download,
+        ),
+        5 => (
+            "Full refresh",
+            &[
+                (1, "Every page"),
+                (4, "Every 4 pages"),
+                (6, "Every 6 pages"),
+                (12, "Every 12 pages"),
+                (0, "Never"),
+            ],
+            library.settings.full_refresh,
+        ),
+        _ => return,
+    };
+    let mut y = p.sheet(92 + 60 * entries.len() as i32);
+    layout.hits.clear();
+    layout.add(Rect::new(0, 0, WIDTH, y - 24), Action::Close);
+    p.label(32, y + 6, title, 20, 700, INK);
+    y += 44;
+    for (row, &(value, label)) in entries.iter().enumerate() {
+        let icon = if value == selected { "check" } else { "" };
+        p.action_row(y, icon, label, None, row + 1 == entries.len());
+        layout.add(
+            Rect::new(0, y, WIDTH, 60),
+            Action::SettingChoice(index, value),
+        );
+        y += 60;
+    }
+}
+
+type SettingsRow<'a> = (&'a str, Option<bool>, Option<&'a str>);
+
 fn settings(p: &mut Painter<'_>, layout: &mut Layout, library: &Library) {
     p.icon(21, 45, "back", 26, INK);
     p.label(64, 42, "Settings", 22, 700, INK);
@@ -512,7 +643,7 @@ fn settings(p: &mut Painter<'_>, layout: &mut Layout, library: &Library) {
         1 => "Every page".to_owned(),
         count => format!("Every {count} pages"),
     };
-    let groups: [(&str, &[(&str, Option<bool>, Option<&str>)]); 4] = [
+    let groups: [(&str, &[SettingsRow<'_>]); 4] = [
         (
             "Library",
             &[

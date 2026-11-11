@@ -1,0 +1,629 @@
+use crate::{
+    content::Article,
+    gfx::{Bitmap, Frame, Theme},
+    model::{Library, Menu, Tab},
+    paginate::Position,
+    store::State,
+    ui::{
+        Graphics, library,
+        reader::{self, Overlay, Reader},
+    },
+};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    Exit,
+    Open(u64),
+    Follow(String),
+    Refresh,
+    Save(u64, bool),
+    Like(u64, bool),
+    Download(u64),
+    BulkDownload,
+    CancelDownload,
+    SignIn,
+    Comments(u64),
+    Light(u8, u8),
+    Setting(usize),
+    Diagnostics,
+}
+
+enum Layout {
+    Library(library::Layout),
+    Reader(reader::Layout),
+}
+
+pub struct App {
+    pub library: Library,
+    pub reader: Option<Reader>,
+    pub articles: HashMap<u64, Article>,
+    pub images: HashMap<String, Bitmap>,
+    pub thumbnails: Option<Bitmap>,
+    pub state: State,
+    pub gfx: Graphics,
+    pub frame: Frame,
+    pub quantize: bool,
+    pub driver_dark: bool,
+    layout: Layout,
+    pinned: Option<Position>,
+    last_page_at: Instant,
+    back_stack: Vec<u64>,
+}
+
+impl App {
+    pub fn new(library: Library, state: State, width: usize, height: usize) -> Self {
+        let driver_dark = state.driver_dark;
+        let mut app = Self {
+            library,
+            reader: None,
+            articles: HashMap::new(),
+            images: HashMap::new(),
+            thumbnails: None,
+            state,
+            gfx: Graphics::default(),
+            frame: Frame::new(width, height),
+            quantize: true,
+            driver_dark,
+            layout: Layout::Library(library::Layout::default()),
+            pinned: None,
+            last_page_at: Instant::now(),
+            back_stack: Vec::new(),
+        };
+        app.library.tab = Tab::ALL[app.state.tab.min(2)];
+        app.library.page = app.state.page;
+        app.library.settings = app.state.settings.clone();
+        app.library.reading_speed = app.state.wpm;
+        app.apply_local_state();
+        app
+    }
+
+    pub fn render(&mut self) -> Frame {
+        let mut frame = Frame::new(self.frame.width, self.frame.height);
+        self.layout = if let Some(reader) = &self.reader {
+            Layout::Reader(reader::render(
+                &mut frame,
+                &mut self.gfx,
+                reader,
+                &self.images,
+            ))
+        } else {
+            Layout::Library(library::render_with_images(
+                &mut frame,
+                &mut self.gfx,
+                &self.library,
+                self.thumbnails.as_ref(),
+                Some(&self.images),
+            ))
+        };
+        let theme = if !self.state.reading.dark {
+            Theme::Light
+        } else if self.driver_dark {
+            Theme::DriverDark
+        } else {
+            Theme::Dark
+        };
+        frame.finish(theme, self.quantize);
+        std::mem::replace(&mut self.frame, frame)
+    }
+
+    pub fn feedback_at(&self, x: i32, y: i32) -> Option<crate::gfx::Rect> {
+        match &self.layout {
+            Layout::Library(layout) => layout.hits.iter().rev().find_map(|(rect, action)| {
+                (rect.contains(x, y) && !matches!(action, library::Action::Close)).then_some(*rect)
+            }),
+            Layout::Reader(layout) => layout.hits.iter().rev().find_map(|(rect, action)| {
+                (rect.contains(x, y) && rect.h <= 72 && !matches!(action, reader::Action::Scrub))
+                    .then_some(*rect)
+            }),
+        }
+    }
+
+    pub fn resume(&mut self) -> Effect {
+        self.state.current.map_or(Effect::None, |id| self.open(id))
+    }
+
+    pub fn open(&mut self, id: u64) -> Effect {
+        let Some(article) = self.articles.get(&id).cloned() else {
+            return Effect::Open(id);
+        };
+        let state = self.state.posts.entry(id).or_default();
+        state.opened_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut reader = Reader::new(
+            article,
+            self.state.reading.clone(),
+            state.position,
+            &mut self.gfx,
+            self.frame.logical_height(),
+        );
+        reader.saved = state.saved.unwrap_or_else(|| {
+            self.library
+                .lists
+                .iter()
+                .flatten()
+                .any(|item| item.id == id && item.saved)
+        });
+        reader.liked = state.liked;
+        reader.next_item = self
+            .library
+            .items()
+            .iter()
+            .skip_while(|item| item.id != id)
+            .nth(1)
+            .cloned();
+        reader.wpm = self.state.wpm;
+        if let Some(server) = self
+            .library
+            .lists
+            .iter()
+            .flatten()
+            .find(|item| item.id == id)
+            .and_then(|item| item.server_fraction)
+            .filter(|fraction| *fraction - reader.progress() > 0.05)
+        {
+            reader.server_progress = Some(server);
+        }
+        if let Some(item) = self
+            .library
+            .lists
+            .iter()
+            .flatten()
+            .find(|item| item.id == id)
+            .cloned()
+        {
+            let mut item = item;
+            item.day = Some("Today".into());
+            item.time = format!("Opened {}", self.library.clock);
+            item.unread = false;
+            let history = &mut self.library.lists[Tab::History as usize];
+            history.retain(|entry| entry.id != id);
+            history.insert(0, item);
+        }
+        self.reader = Some(reader);
+        self.library.menu = None;
+        self.state.current = Some(id);
+        self.last_page_at = Instant::now();
+        self.pinned = None;
+        Effect::None
+    }
+
+    fn record_position(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let state = self.state.posts.entry(reader.article.id).or_default();
+        state.position = self.pinned.unwrap_or_else(|| reader.position());
+        state.fraction = reader.progress();
+        state.finished = state.finished || reader.page + 1 == reader.pages.len();
+    }
+
+    fn apply_local_state(&mut self) {
+        for item in self.library.lists.iter_mut().flatten() {
+            if let Some(state) = self.state.posts.get(&item.id) {
+                item.fraction = state.fraction;
+                item.finished = state.finished;
+                item.unread = item.unread && state.opened_at == 0 && !state.finished;
+                item.downloaded |= state.downloaded;
+                if let Some(saved) = state.saved {
+                    item.saved = saved;
+                }
+            }
+        }
+        let candidate = self
+            .library
+            .lists
+            .iter()
+            .flatten()
+            .filter_map(|item| self.state.posts.get(&item.id).map(|state| (state, item)))
+            .filter(|(state, _)| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                now.saturating_sub(state.opened_at) < 14 * 24 * 60 * 60
+                    && (0.03..0.97).contains(&state.fraction)
+            })
+            .max_by_key(|(state, _)| state.opened_at)
+            .map(|(_, item)| item.clone());
+        if candidate.is_some() {
+            self.library.continue_reading = candidate;
+        }
+    }
+
+    fn set_saved(&mut self, id: u64, saved: bool) {
+        self.state.posts.entry(id).or_default().saved = Some(saved);
+        let item = self
+            .library
+            .lists
+            .iter()
+            .flatten()
+            .find(|item| item.id == id)
+            .cloned();
+        let list = &mut self.library.lists[Tab::Saved as usize];
+        list.retain(|item| item.id != id);
+        if saved && let Some(mut item) = item {
+            item.saved = true;
+            item.time = "Saved today".into();
+            list.insert(0, item);
+        }
+        self.apply_local_state();
+    }
+
+    pub fn follow(&mut self, article: Article) {
+        if let Some(reader) = &self.reader {
+            self.back_stack.push(reader.article.id);
+        }
+        let id = article.id;
+        self.record_position();
+        self.articles.insert(id, article);
+        self.open(id);
+    }
+
+    fn leave_reader(&mut self) -> Effect {
+        self.close_reader();
+        self.back_stack
+            .pop()
+            .map_or(Effect::None, |id| self.open(id))
+    }
+
+    fn close_reader(&mut self) {
+        self.record_position();
+        self.reader = None;
+        self.state.current = None;
+        self.pinned = None;
+        self.apply_local_state();
+    }
+
+    pub fn back(&mut self) -> Effect {
+        if let Some(reader) = self.reader.as_mut() {
+            if matches!(reader.overlay, Overlay::None) {
+                return self.leave_reader();
+            } else {
+                if let Some(position) = self.pinned.take() {
+                    reader.reflow(&mut self.gfx, self.frame.logical_height(), position);
+                }
+                reader.overlay = Overlay::None;
+                self.record_position();
+            }
+        } else if self.library.menu.is_some() {
+            self.library.menu = None;
+        } else if self.library.settings_open {
+            self.library.settings_open = false;
+        } else {
+            return Effect::Exit;
+        }
+        Effect::None
+    }
+
+    pub fn scrub(&mut self, start: (i32, i32), x: i32) -> bool {
+        if let (Layout::Reader(layout), Some(reader)) = (&self.layout, self.reader.as_mut())
+            && layout.at(start.0, start.1) == Some(&reader::Action::Scrub)
+        {
+            let page = reader::scrub_page(x, reader.pages.len());
+            if reader.scrub_preview != Some(page) {
+                reader.scrub_preview = Some(page);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn gesture(&mut self, start: (i32, i32), end: (i32, i32), elapsed: Duration) -> Effect {
+        let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+        let axis = if dx.abs() >= dy.abs() { dx } else { dy };
+        let swipe = axis.abs() >= 40 && elapsed <= Duration::from_millis(700);
+        match &self.layout {
+            Layout::Library(layout) => {
+                if swipe {
+                    if self.library.menu.is_some() && dy >= 40 {
+                        return self.back();
+                    }
+                    if self.library.menu.is_none() && !self.library.settings_open {
+                        self.library.page = if axis < 0 {
+                            (self.library.page + 1).min(layout.pages.saturating_sub(1))
+                        } else {
+                            self.library.page.saturating_sub(1)
+                        };
+                        self.state.page = self.library.page;
+                    }
+                    return Effect::None;
+                }
+                layout
+                    .at(end.0, end.1)
+                    .map_or(Effect::None, |action| self.library_action(action, elapsed))
+            }
+            Layout::Reader(layout) => {
+                if layout.at(start.0, start.1) == Some(&reader::Action::Scrub) {
+                    if let Some(reader) = self.reader.as_mut() {
+                        reader.page = reader::scrub_page(end.0, reader.pages.len());
+                        reader.scrub_preview = None;
+                        self.record_position();
+                    }
+                    return Effect::None;
+                }
+                if swipe {
+                    let close = self.reader.as_ref().is_some_and(|reader| {
+                        matches!(
+                            reader.overlay,
+                            Overlay::Appearance(_)
+                                | Overlay::Footnote { .. }
+                                | Overlay::Link(_)
+                                | Overlay::Menu
+                        )
+                    });
+                    if close {
+                        return if dy >= 40 { self.back() } else { Effect::None };
+                    }
+                    return self.turn(axis < 0);
+                }
+                layout
+                    .at(end.0, end.1)
+                    .cloned()
+                    .map_or(Effect::None, |action| self.reader_action(action))
+            }
+        }
+    }
+
+    fn library_action(&mut self, action: library::Action, elapsed: Duration) -> Effect {
+        use library::Action as A;
+        match action {
+            A::Tab(tab) => {
+                self.library.tab = tab;
+                self.library.page = 0;
+                self.state.tab = tab as usize;
+                self.state.page = 0;
+            }
+            A::Post(index) if elapsed >= Duration::from_millis(500) => {
+                self.library.menu = Some(Menu::Row(index))
+            }
+            A::Post(index) => {
+                if let Some(item) = self.library.items().get(index) {
+                    return self.open(item.id);
+                }
+            }
+            A::Continue => {
+                if let Some(item) = &self.library.continue_reading {
+                    return self.open(item.id);
+                }
+            }
+            A::MainMenu => self.library.menu = Some(Menu::Main),
+            A::Close => return self.back(),
+            A::Settings => {
+                self.library.settings_open = true;
+                self.library.menu = None;
+            }
+            A::Exit => return Effect::Exit,
+            A::Refresh => {
+                self.library.menu = None;
+                return Effect::Refresh;
+            }
+            A::CancelDownload => return Effect::CancelDownload,
+            A::SignIn => {
+                self.library.menu = None;
+                return Effect::SignIn;
+            }
+            A::Ignore => {}
+            A::BulkDownload => {
+                self.library.menu = None;
+                return Effect::BulkDownload;
+            }
+            A::Save(index) => {
+                if let Some(item) = self.library.items().get(index) {
+                    let (id, saved) = (item.id, !item.saved);
+                    self.set_saved(id, saved);
+                    self.library.menu = None;
+                    return Effect::Save(id, saved);
+                }
+            }
+            A::Read(index) => {
+                if let Some(item) = self.library.items().get(index) {
+                    let state = self.state.posts.entry(item.id).or_default();
+                    state.finished = !item.finished;
+                    if state.finished {
+                        state.fraction = 1.0;
+                    } else {
+                        state.fraction = 0.0;
+                        state.position = Position::default();
+                    }
+                    self.apply_local_state();
+                    self.library.menu = None;
+                }
+            }
+            A::Download(index) => {
+                if let Some(item) = self.library.items().get(index) {
+                    return Effect::Download(item.id);
+                }
+            }
+            A::Comments(index) => {
+                if let Some(item) = self.library.items().get(index) {
+                    return Effect::Comments(item.id);
+                }
+            }
+            A::Setting(index) => {
+                let settings = &mut self.library.settings;
+                match index {
+                    0 => settings.thumbnails = !settings.thumbnails,
+                    1 => settings.hide_media = !settings.hide_media,
+                    2 | 5 => self.library.menu = Some(Menu::Setting(index)),
+                    3 => settings.download_images = !settings.download_images,
+                    6 => {
+                        settings.sync_read_state = !settings.sync_read_state;
+                        self.state.settings = settings.clone();
+                        return Effect::Setting(index);
+                    }
+                    _ => return Effect::Setting(index),
+                }
+                self.state.settings = settings.clone();
+            }
+            A::SettingChoice(index, value) => {
+                match index {
+                    2 => self.library.settings.automatic_download = value,
+                    5 => self.library.settings.full_refresh = value,
+                    _ => {}
+                }
+                self.state.settings = self.library.settings.clone();
+                self.library.menu = None;
+            }
+            A::Diagnostics => return Effect::Diagnostics,
+        }
+        Effect::None
+    }
+
+    fn reader_action(&mut self, action: reader::Action) -> Effect {
+        use reader::Action as A;
+        match action {
+            A::Back => return self.leave_reader(),
+            A::Close => return self.back(),
+            A::Next => return self.turn(true),
+            A::Previous => return self.turn(false),
+            _ => {}
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            return Effect::None;
+        };
+        match action {
+            A::Bars => {
+                reader.overlay = Overlay::Bars {
+                    origin: reader.page,
+                }
+            }
+            A::Menu => reader.overlay = Overlay::Menu,
+            A::Appearance(tab) => {
+                self.pinned.get_or_insert_with(|| reader.position());
+                reader.overlay = Overlay::Appearance(tab);
+            }
+            A::FontList(page) => reader.overlay = Overlay::Fonts(page),
+            A::Footnote(id) => reader.overlay = Overlay::Footnote { id, page: 0 },
+            A::Page(page) => {
+                if let Overlay::Footnote { id, .. } = reader.overlay {
+                    reader.overlay = Overlay::Footnote { id, page };
+                }
+            }
+            A::Link(url) => {
+                if let Some(link) = substack_link(&url, &reader.article.url) {
+                    return Effect::Follow(link);
+                }
+                reader.overlay = Overlay::Link(url);
+            }
+            A::External(url) => reader.overlay = Overlay::Link(url),
+            A::Image(src) => {
+                let image = reader
+                    .article
+                    .cover
+                    .iter()
+                    .chain(reader.article.blocks.iter().filter_map(|block| {
+                        if let crate::content::Block::Image(image) = block {
+                            Some(image)
+                        } else {
+                            None
+                        }
+                    }))
+                    .find(|image| image.src == src);
+                if let Some(image) = image {
+                    reader.overlay = Overlay::Photo(image.clone());
+                }
+            }
+            A::Save => {
+                reader.saved = !reader.saved;
+                let (id, saved) = (reader.article.id, reader.saved);
+                self.set_saved(id, saved);
+                return Effect::Save(id, saved);
+            }
+            A::Like => {
+                reader.liked = !reader.liked;
+                self.state.posts.entry(reader.article.id).or_default().liked = reader.liked;
+                return Effect::Like(reader.article.id, reader.liked);
+            }
+            A::Download => return Effect::Download(reader.article.id),
+            A::Comments => return Effect::Comments(reader.article.id),
+            A::Scrub => {}
+            A::ServerJump => {
+                reader.jump_to_server();
+                self.record_position();
+            }
+            _ => {
+                let position = self.pinned.unwrap_or_else(|| reader.position());
+                reader.change_setting(
+                    &action,
+                    &mut self.gfx,
+                    self.frame.logical_height(),
+                    position,
+                );
+                if matches!(action, A::Font(_)) {
+                    reader.overlay = Overlay::Appearance(reader::Aa::Text);
+                }
+                self.state.reading = reader.settings.clone();
+                if matches!(action, A::Brightness(_) | A::Warmth(_)) {
+                    return Effect::Light(reader.light, reader.warmth);
+                }
+                self.record_position();
+            }
+        }
+        Effect::None
+    }
+
+    pub fn turn(&mut self, forward: bool) -> Effect {
+        let Some(reader) = self.reader.as_mut() else {
+            return Effect::None;
+        };
+        reader.overlay = Overlay::None;
+        reader.preview = None;
+        reader.server_progress = None;
+        self.pinned = None;
+        if !forward && reader.page == 0 {
+            return self.leave_reader();
+        }
+        if forward && reader.page + 1 == reader.pages.len() {
+            let id = reader.article.id;
+            let next = self
+                .library
+                .items()
+                .iter()
+                .skip_while(|item| item.id != id)
+                .nth(1)
+                .map(|item| item.id);
+            self.close_reader();
+            if let Some(id) = next {
+                self.state.posts.entry(id).or_default().position = Position::default();
+                return self.open(id);
+            }
+            return Effect::None;
+        }
+        if forward {
+            let elapsed = self.last_page_at.elapsed().as_secs_f32();
+            if (3.0..=180.0).contains(&elapsed) && reader.pages[reader.page].words > 0 {
+                let speed = reader.pages[reader.page].words as f32 * 60.0 / elapsed;
+                self.state.wpm = (0.9 * self.state.wpm as f32 + 0.1 * speed)
+                    .clamp(120.0, 500.0)
+                    .round() as u32;
+                reader.wpm = self.state.wpm;
+                self.library.reading_speed = self.state.wpm;
+            }
+            reader.page += 1;
+        } else {
+            reader.page -= 1;
+        }
+        self.last_page_at = Instant::now();
+        self.record_position();
+        Effect::None
+    }
+}
+
+fn substack_link(url: &str, publication: &str) -> Option<String> {
+    let publication = url::Url::parse(publication).ok()?;
+    let url = publication.join(url).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && url.path().starts_with("/p/")
+        && (host == publication.host_str()?
+            || host == "substack.com"
+            || host.ends_with(".substack.com")))
+    .then(|| url.into())
+}

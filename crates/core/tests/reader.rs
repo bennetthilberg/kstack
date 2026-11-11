@@ -1,0 +1,111 @@
+use kstack_core::{
+    DESIGN_HEIGHT, DESIGN_WIDTH,
+    content::{self, Article, Block},
+    demo,
+    paginate::{self, Item, Position, Reading},
+    store::{self, State},
+    text::Fonts,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+
+#[test]
+fn extracts_reading_blocks_and_notes() {
+    let (blocks, notes) = content::parse(
+        "<p>Start <b>bold</b> <a href='#footnote-2'>2</a> here.</p>
+         <div class='poll-embed'>hidden widget</div><ul><li>First<ul><li>Nested</li></ul></li></ul>
+         <div class='footnote'><a class='footnote-number' id='footnote-2'>2</a>
+         <div class='footnote-content'><p>End note.</p></div></div>",
+    );
+    let Block::Paragraph(spans) = &blocks[0] else {
+        panic!("Expected a paragraph.");
+    };
+    assert_eq!(
+        spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>(),
+        "Start bold 2 here."
+    );
+    assert!(spans.iter().any(|span| span.bold));
+    assert!(spans.iter().any(|span| span.footnote == Some(2)));
+    assert!(matches!(blocks[2], Block::ListItem { depth: 1, .. }));
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(notes[&2].len(), 1);
+}
+
+#[test]
+fn keeps_the_reading_position_across_reflow_and_reopen() {
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.open(2);
+    app.turn(true);
+    let position = app.state.posts[&2].position;
+    assert!(position > Position::default());
+    let mut state: State =
+        serde_json::from_str(&serde_json::to_string(&app.state).unwrap()).unwrap();
+    state.reading.size = 9;
+    let opened = demo::app(state, DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    let reader = opened.reader.unwrap();
+    assert_eq!(
+        reader.page,
+        paginate::page_containing(&reader.pages, position)
+    );
+}
+
+#[test]
+fn reopening_does_not_replace_the_saved_character_position() {
+    let position = Position { block: 3, byte: 17 };
+    let mut state = State {
+        current: Some(2),
+        ..State::default()
+    };
+    state.posts.entry(2).or_default().position = position;
+    let app = demo::app(state, DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    assert_eq!(app.state.posts[&2].position, position);
+}
+
+#[test]
+fn paginates_local_substack_samples_without_vertical_overflow() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let samples = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("post-"));
+    let mut fonts = Fonts::default();
+    let mut articles = vec![demo::article("article")];
+    for entry in samples {
+        let response: Value = store::read(&entry.path()).unwrap();
+        let article = Article::from_response(&response).unwrap();
+        assert!(
+            !article.blocks.is_empty(),
+            "Post {} has no blocks.",
+            article.id
+        );
+        articles.push(article);
+    }
+    for article in articles {
+        let settings = Reading::default();
+        let pages = paginate::paginate(&article, &mut fonts, &settings, 840);
+        assert!(!pages.is_empty());
+        for (index, page) in pages.iter().enumerate() {
+            for item in &page.items {
+                let bottom = match item {
+                    Item::Line(line) => line.y + line.height,
+                    Item::Publication { y, .. } => y + 26,
+                    Item::Image { y, height, .. } => y + height,
+                    Item::Rule { y, .. } => y + 2,
+                    Item::End { y } => y + 90,
+                    Item::CardFrame { y, height, .. } => y + height,
+                    Item::TableRow { y, .. } => y + 31,
+                };
+                assert!(
+                    bottom <= 790,
+                    "Post {}, page {}, bottom {bottom}.",
+                    article.id,
+                    index + 1
+                );
+            }
+        }
+    }
+}

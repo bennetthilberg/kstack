@@ -196,6 +196,24 @@ impl Frame {
         }
     }
 
+    pub fn invert_pixels(&mut self, rect: Rect) {
+        let rect = rect.intersection(Rect::new(0, 0, self.width as i32, self.height as i32));
+        if rect.w == 0 {
+            return;
+        }
+        for y in rect.y..rect.y + rect.h {
+            let start = y as usize * self.width + rect.x as usize;
+            for pixel in &mut self.pixels[start..start + rect.w as usize] {
+                *pixel = 255 - *pixel;
+            }
+        }
+    }
+
+    pub fn keep_light(&mut self, rect: Rect) {
+        self.photos
+            .push(self.screen_rect(rect).intersection(self.clip));
+    }
+
     pub fn occlude_photos(&mut self, overlay: Rect) {
         let overlay = self.screen_rect(overlay);
         let photos = std::mem::take(&mut self.photos);

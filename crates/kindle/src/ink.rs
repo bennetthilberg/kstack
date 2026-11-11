@@ -58,8 +58,8 @@ const SAMPLE: [&[&str]; 2] = [
     ],
 ];
 
-static EXIT: AtomicBool = AtomicBool::new(false);
-static SNAPSHOT: AtomicBool = AtomicBool::new(false);
+pub(crate) static EXIT: AtomicBool = AtomicBool::new(false);
+pub(crate) static SNAPSHOT: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn signal(number: libc::c_int) {
     if number == libc::SIGUSR1 {
@@ -69,7 +69,7 @@ extern "C" fn signal(number: libc::c_int) {
     }
 }
 
-fn install_signals() -> io::Result<()> {
+pub(crate) fn install_signals() -> io::Result<()> {
     for number in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGUSR1] {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = signal as *const () as usize;
@@ -80,13 +80,13 @@ fn install_signals() -> io::Result<()> {
     Ok(())
 }
 
-struct PowerEvents {
+pub(crate) struct PowerEvents {
     child: Child,
-    events: Receiver<String>,
+    pub(crate) events: Receiver<String>,
 }
 
 impl PowerEvents {
-    fn start() -> io::Result<Self> {
+    pub(crate) fn start() -> io::Result<Self> {
         let mut command = Command::new("lipc-wait-event");
         command
             .args([
@@ -567,6 +567,7 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
                 }
                 frame = present(&mut fb, &screen, &layout, &art, previous != screen.page)?;
             }
+            Some(Touch::Move(_, _)) => {}
             None => thread::sleep(Duration::from_millis(5)),
         }
     }

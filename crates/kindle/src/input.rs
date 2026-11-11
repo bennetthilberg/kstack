@@ -13,10 +13,11 @@ const TRACKING_ID: u16 = 0x39;
 #[derive(Clone, Copy, Debug)]
 pub enum Touch {
     Down(usize, usize),
+    Move(usize, usize),
     Up(usize, usize),
 }
 
-fn read_axis(file: &File, code: u16) -> io::Result<[i32; 2]> {
+fn read_axis(file: &File, code: u16) -> io::Result<([i32; 2], i32)> {
     let mut abs = [0i32; 6];
     ioctl(
         file,
@@ -26,7 +27,7 @@ fn read_axis(file: &File, code: u16) -> io::Result<[i32; 2]> {
     if abs[2] <= abs[1] {
         return Err(io::Error::other("Invalid touch axis range."));
     }
-    Ok([abs[1], abs[2]])
+    Ok(([abs[1], abs[2]], abs[0]))
 }
 
 pub struct Input {
@@ -41,6 +42,7 @@ pub struct Input {
     slot: i32,
     active: bool,
     reported: bool,
+    last_position: Option<(usize, usize)>,
 }
 
 impl Input {
@@ -59,7 +61,8 @@ impl Input {
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(entry.path())?;
-            let (Ok(range_x), Ok(range_y)) = (read_axis(&file, MT_X), read_axis(&file, MT_Y))
+            let (Ok((range_x, x)), Ok((range_y, y))) =
+                (read_axis(&file, MT_X), read_axis(&file, MT_Y))
             else {
                 continue;
             };
@@ -71,11 +74,12 @@ impl Input {
                 rotation,
                 range_x,
                 range_y,
-                x: 0,
-                y: 0,
+                x,
+                y,
                 slot: 0,
                 active: false,
                 reported: false,
+                last_position: None,
             });
         }
         Err(io::Error::other("No multitouch device was found."))
@@ -89,6 +93,7 @@ impl Input {
         }
         self.active = false;
         self.reported = false;
+        self.last_position = None;
         Ok(())
     }
 
@@ -133,11 +138,19 @@ impl Input {
                 (0, 0) if self.reported != self.active => {
                     self.reported = self.active;
                     let (x, y) = self.position();
+                    self.last_position = Some((x, y));
                     return Ok(Some(if self.active {
                         Touch::Down(x, y)
                     } else {
                         Touch::Up(x, y)
                     }));
+                }
+                (0, 0) if self.active => {
+                    let (x, y) = self.position();
+                    if self.last_position != Some((x, y)) {
+                        self.last_position = Some((x, y));
+                        return Ok(Some(Touch::Move(x, y)));
+                    }
                 }
                 _ => {}
             }

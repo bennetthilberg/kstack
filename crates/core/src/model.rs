@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
-
 pub struct ListItem {
     pub id: u64,
     pub publication: String,
@@ -12,6 +11,7 @@ pub struct ListItem {
     pub day: Option<String>,
     pub words: u32,
     pub fraction: f32,
+    pub server_fraction: Option<f32>,
     pub unread: bool,
     pub finished: bool,
     pub downloaded: bool,
@@ -19,6 +19,7 @@ pub struct ListItem {
     pub saved: bool,
     pub comments: u32,
     pub thumbnail: Option<usize>,
+    pub cover_url: Option<String>,
 }
 
 impl ListItem {
@@ -95,6 +96,7 @@ impl Default for Settings {
 pub enum Menu {
     Main,
     Row(usize),
+    Setting(usize),
 }
 
 pub struct Library {
@@ -106,6 +108,8 @@ pub struct Library {
     pub settings: Settings,
     pub connection: Connection,
     pub new_count: u32,
+    pub downloads: Option<(usize, usize)>,
+    pub session_expiring: bool,
     pub continue_reading: Option<ListItem>,
     pub page_count_hint: [usize; 3],
     pub reading_speed: u32,
@@ -129,6 +133,8 @@ impl Default for Library {
             settings: Settings::default(),
             connection: Connection::Online,
             new_count: 0,
+            downloads: None,
+            session_expiring: false,
             continue_reading: None,
             page_count_hint: [0; 3],
             reading_speed: 230,

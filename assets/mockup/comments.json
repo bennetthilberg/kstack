@@ -1,0 +1,95 @@
+[
+  {
+    "name": "Tomas Reyes",
+    "body": "My grandfather kept the lock at Stanstead for nineteen years. The part about the Tuesday coal boat is exactly right. He called it \"counting them through\", and he did it without thinking about it.",
+    "date": "3h",
+    "reaction_count": 48,
+    "children_count": 12,
+    "metadata": {
+      "is_author": false
+    },
+    "children": [
+      {
+        "name": "Maren Okafor",
+        "body": "\"Counting them through\" is so much better than anything I wrote. Would he have been at Stanstead in the seventies?",
+        "date": "2h",
+        "reaction_count": 14,
+        "children_count": 0,
+        "metadata": {
+          "is_author": true
+        },
+        "children": [
+          {
+            "name": "Tomas Reyes",
+            "body": "1961 to 1980. He'd have seen the first timetable come in.",
+            "date": "2h",
+            "reaction_count": 6,
+            "children_count": 0,
+            "metadata": {
+              "is_author": false
+            },
+            "children": [
+              {
+                "name": "Maren Okafor",
+                "body": "I'd love to talk to your family if they're willing.",
+                "date": "1h",
+                "reaction_count": 0,
+                "children_count": 0,
+                "metadata": {
+                  "is_author": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Dale Fenwick",
+        "body": "Same phrase on the Lee Navigation. I wonder how far it travelled.",
+        "date": "1h",
+        "reaction_count": 3,
+        "children_count": 0,
+        "metadata": {
+          "is_author": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "Maren Okafor",
+    "body": "A few people have asked for the 1998 review. It's linked in the piece now. Table 4 is the one to look at.",
+    "date": "2h",
+    "reaction_count": 31,
+    "children_count": 3,
+    "metadata": {
+      "is_author": true
+    },
+    "children": [
+      {
+        "name": "Tomas Reyes",
+        "body": "Thank you for the link.",
+        "date": "1h"
+      }
+    ]
+  },
+  {
+    "name": "J. Whitlock",
+    "body": "I think this undersells the safety case. Manned locks had accidents too, and the keeper was usually the one hurt. The timetable was partly about not needing a person standing next to moving gates in the dark.",
+    "date": "5h",
+    "reaction_count": 22,
+    "children_count": 0,
+    "metadata": {
+      "is_author": false
+    }
+  },
+  {
+    "name": "Priya N.",
+    "body": "Seventeen words, I counted.",
+    "date": "6h",
+    "reaction_count": 9,
+    "children_count": 0,
+    "metadata": {
+      "is_author": false
+    }
+  }
+]
