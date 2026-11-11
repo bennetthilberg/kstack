@@ -1,0 +1,17 @@
+# Build decisions
+
+## Display size
+
+The mockups use a 1264 × 1680 canvas. On firmware 5.20.2, both the framebuffer and the stock X11 desktop report 1272 × 1696. The touchscreen reports the same range. The display test uses the measured size. Keep the original mockups as the reference for the reader layout.
+
+## Display launcher
+
+The stock webview gives kstack a screen without freezing the stock window manager. The launcher restores the home app and the status bar when the display test exits. Keep this launch method unless the owner sees the stock interface draw over the test. Use software dark for now because it supports the fast waveform for button presses. Revisit the default after the owner compares A and B.
+
+## Sign-in
+
+The Kindle reached Substack and Substack accepted the email request. No code or link appeared during the test. Use the laptop handoff first. Keep the email route available for a later test.
+
+## Reader samples
+
+The local fixtures contain 39 posts from 14 publications and comment threads with 7 and 597 comments. They cover code, math, pull quotes, paid previews, and posts over 10,000 words. Every sampled post has a cover image in the API response. The reader still needs a test case with no cover image.

@@ -1,0 +1,21 @@
+[package]
+name = "kstack-kindle"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kstack"
+path = "src/main.rs"
+
+[dependencies]
+kstack-core = { path = "../core" }
+cookie_store = "0.22"
+libc = "0.2"
+fontdue = "0.9"
+png = "0.18"
+rustls-rustcrypto = "=0.1.0-pre.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+url = "2"
