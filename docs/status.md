@@ -34,6 +34,10 @@ A tap beside a footnote number now opens the note. The Kindle test tapped outsid
 
 In 0.1.3, the reading page uses less space at the top and bottom. The progress labels are smaller and sit just above the bottom edge. The upper-right corner opens Kindle Quick Settings, and the reader comes back when the panel closes.
 
+In 0.1.4, the article stays visible beneath Quick Settings once the panel opens. The Kindle test matched the exposed part of the page before and after opening the panel, changed the brightness, and returned to the same reading page.
+
+The For You tab on the signed-in Kindle loaded seven articles in its first batch. A recommendation opened in the reader, and a swipe added more articles in the order Substack sent them.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

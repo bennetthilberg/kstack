@@ -213,11 +213,22 @@ pub fn render_with_images(
         }
         y += row.height();
     }
-    if pages[page].is_empty() {
+    let more = library.connection == Connection::Online && library.more_posts[library.tab as usize];
+    let loading = library.loading_posts[library.tab as usize] && page + 1 == pages.len();
+    let empty = pages[page].is_empty();
+    if empty {
         let message = match library.tab {
             Tab::Inbox => "Your inbox is empty.",
             Tab::Saved => "Nothing saved yet. Long-press a post to save it.",
             Tab::History => "You haven't opened anything yet.",
+            Tab::ForYou if loading => "Finding articles…",
+            Tab::ForYou if library.connection != Connection::Online => {
+                "Connect to load recommendations."
+            }
+            Tab::ForYou if library.account_label.is_none() => "Sign in to see recommendations.",
+            Tab::ForYou if library.for_you_error => "Couldn't load recommendations. Try Refresh.",
+            Tab::ForYou if more => "Swipe for more recommendations.",
+            Tab::ForYou => "No article recommendations yet.",
         };
         painter.center(Rect::new(0, top, WIDTH, 660), message, 18, 400, SECONDARY);
     }
@@ -225,9 +236,8 @@ pub fn render_with_images(
         .len()
         .max(library.page_count_hint[library.tab as usize]);
     let tab_y = painter.frame.logical_height() - 68;
-    let more = library.connection == Connection::Online && library.more_posts[library.tab as usize];
-    let loading = library.loading_posts[library.tab as usize] && page + 1 == pages.len();
-    if page_count > 1 || more || loading || library.opening_post {
+    let show_counter = !empty || library.tab != Tab::ForYou;
+    if library.opening_post || show_counter && (page_count > 1 || more || loading) {
         let counter = if library.opening_post {
             "Opening post…".to_owned()
         } else if loading {
@@ -292,8 +302,8 @@ fn tabs(p: &mut Painter<'_>, layout: &mut Layout, tab: Tab) {
     let y = p.frame.logical_height() - 68;
     p.rule(0, y, WIDTH);
     for (index, item) in Tab::ALL.into_iter().enumerate() {
-        let x = WIDTH * index as i32 / 3;
-        let right = WIDTH * (index + 1) as i32 / 3;
+        let x = WIDTH * index as i32 / Tab::COUNT as i32;
+        let right = WIDTH * (index + 1) as i32 / Tab::COUNT as i32;
         let active = tab == item;
         let ink = if active { INK } else { SECONDARY };
         if active {

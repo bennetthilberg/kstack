@@ -32,12 +32,12 @@ pub fn library(
     };
     let sample: Sample = serde_json::from_str(&source)?;
     let mut library = Library {
-        lists: [sample.inbox, sample.saved, sample.history],
+        lists: [sample.inbox, sample.saved, sample.history, Vec::new()],
         continue_reading: Some(sample.continue_reading),
         new_count: 3,
         clock: "9:41".into(),
         battery: 82,
-        page_count_hint: [6, 3, 9],
+        page_count_hint: [6, 3, 9, 0],
         last_refresh: Some("Updated 2 min ago".into()),
         pending_downloads: Some(23),
         storage_label: Some("84 MB · 61 posts".into()),
@@ -54,6 +54,11 @@ pub fn library(
         "history" => {
             library.tab = Tab::History;
             library.new_count = 0;
+        }
+        "for-you" => {
+            library.tab = Tab::ForYou;
+            library.new_count = 0;
+            library.lists[Tab::ForYou as usize] = library.lists[Tab::Inbox as usize].clone();
         }
         "offline" => {
             library.connection = Connection::Offline;

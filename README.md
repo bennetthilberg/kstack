@@ -44,11 +44,13 @@ If the Kindle can receive an email code, use `Use email instead`. If the laptop 
 
 Tap a post to open it. Tap the left quarter of a reading page to go back. Tap the rest of the page to go forward. Tap the top edge to open the reader controls. Tap `Aa` to change text, layout, brightness, or warmth.
 
-Tap the upper-right corner of a reading page to open Kindle Quick Settings. You can also find it in the reader's three-dot menu. Close the Kindle panel to return to the page.
+Tap the upper-right corner of a reading page to open Kindle Quick Settings. You can also find it in the reader's three-dot menu. The article stays visible beneath the panel. Close the panel to return to the page.
 
 Swipe left or up to go forward. Swipe right or down to go back. Long-press a library row to open its menu. To exit, use `Exit kstack` in the three-dot menu.
 
 Dark page turns use the Kindle driver's dark refresh. The full refresh interval in Settings applies to light mode.
+
+Open **For You** to find articles from Substack's recommendations. Swipe for more, or choose Refresh from the three-dot menu to get a fresh list.
 
 ## Uninstall
 

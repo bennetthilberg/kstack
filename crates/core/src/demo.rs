@@ -126,7 +126,7 @@ pub fn prepare(state: State, width: usize, height: usize, fixtures: Option<&Path
     let lists: Lists = serde_json::from_str(include_str!("../../../assets/mockup/library.json"))
         .expect("Built-in library fixtures");
     let mut library = Library {
-        lists: [lists.inbox, lists.saved, lists.history],
+        lists: [lists.inbox, lists.saved, lists.history, Vec::new()],
         continue_reading: Some(lists.continue_reading),
         clock: "9:41".into(),
         battery: 82,

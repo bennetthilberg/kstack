@@ -32,6 +32,8 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 const BASE: &str = "/mnt/us/kstack";
 const PORT: u16 = 8377;
+const FOR_YOU_REQUESTS: u8 = 5;
+const FOR_YOU_ARTICLES: usize = 15;
 
 type Outcome<T> = Result<T, String>;
 
@@ -107,6 +109,11 @@ struct DownloadBatch {
     automatic: bool,
 }
 
+struct ForYouLoad {
+    first_count: usize,
+    remaining: u8,
+}
+
 pub struct Live {
     jobs: Sender<Job>,
     cache: Sender<OpenRequest>,
@@ -114,9 +121,10 @@ pub struct Live {
     auth: Option<Auth>,
     hits: Vec<(Rect, Action)>,
     handoff: Option<Handoff>,
-    feeds: [Feed; 3],
-    feed_pending: [bool; 3],
-    warmed_feed: [bool; 3],
+    feeds: [Feed; Tab::COUNT],
+    feed_pending: [bool; Tab::COUNT],
+    warmed_feed: [bool; Tab::COUNT],
+    for_you_load: Option<ForYouLoad>,
     advance_page: Option<(Tab, usize)>,
     pending_downloads: HashSet<u64>,
     pending_opens: HashSet<u64>,
@@ -155,12 +163,12 @@ impl Live {
         jobs: Sender<Job>,
         cache: Sender<OpenRequest>,
         done: Receiver<Done>,
-        feeds: [Feed; 3],
+        feeds: [Feed; Tab::COUNT],
     ) -> Self {
         app.library = Library {
             lists: std::array::from_fn(|index| feeds[index].items.clone()),
             more_posts: std::array::from_fn(|index| feeds[index].cursor.is_some()),
-            tab: Tab::ALL[app.state.tab.min(2)],
+            tab: Tab::from_index(app.state.tab),
             page: app.state.page,
             settings: app.state.settings.clone(),
             reading_speed: app.state.wpm,
@@ -179,8 +187,9 @@ impl Live {
             hits: Vec::new(),
             handoff: None,
             feeds,
-            feed_pending: [false; 3],
-            warmed_feed: [false; 3],
+            feed_pending: [false; Tab::COUNT],
+            warmed_feed: [false; Tab::COUNT],
+            for_you_load: None,
             advance_page: None,
             pending_downloads: HashSet::new(),
             pending_opens: HashSet::new(),
@@ -435,6 +444,8 @@ impl Live {
                 }
                 if !self.signed_in {
                     let _ = self.jobs.send(Job::Start);
+                } else if app.library.tab == Tab::ForYou && app.reader.is_none() {
+                    self.start_for_you(app, None);
                 } else if let Some(feed) = self.deferred.take() {
                     self.apply_feed(app, Tab::Inbox, feed);
                     app.library.page = 0;
@@ -616,6 +627,7 @@ impl Live {
     }
 
     pub fn library_gesture(&mut self, app: &mut App, forward: bool, stayed_on_page: bool) {
+        self.load_for_you_if_empty(app);
         if !forward || app.library.connection != Connection::Online {
             self.advance_page = None;
             return;
@@ -635,11 +647,69 @@ impl Live {
 
     fn next_feed(&mut self, app: &mut App, tab: Tab) {
         let i = tab as usize;
+        if tab == Tab::ForYou {
+            if let Some(cursor) = self.feeds[i].cursor.clone() {
+                self.start_for_you(app, Some(cursor));
+            }
+            return;
+        }
         if self.signed_in
             && (tab != Tab::Inbox || self.deferred.is_none())
             && let Some(cursor) = self.feeds[i].cursor.clone()
             && self.queue_feed(tab, Some(cursor), app.library.settings.hide_media)
         {
+            app.library.loading_posts[i] = true;
+        }
+    }
+
+    fn load_for_you_if_empty(&mut self, app: &mut App) {
+        let i = Tab::ForYou as usize;
+        if app.library.tab == Tab::ForYou
+            && app.reader.is_none()
+            && app.library.connection == Connection::Online
+            && !self.warmed_feed[i]
+            && self.feeds[i].items.is_empty()
+        {
+            self.start_for_you(app, self.feeds[i].cursor.clone());
+        }
+    }
+
+    fn start_for_you(&mut self, app: &mut App, cursor: Option<String>) {
+        let i = Tab::ForYou as usize;
+        let append = cursor.is_some();
+        if !self.signed_in || !self.queue_feed(Tab::ForYou, cursor, true) {
+            return;
+        }
+        self.warmed_feed[i] = true;
+        self.for_you_load = Some(ForYouLoad {
+            first_count: if append { self.feeds[i].items.len() } else { 0 },
+            remaining: FOR_YOU_REQUESTS - 1,
+        });
+        app.library.loading_posts[i] = true;
+        app.library.for_you_error = false;
+        if !append {
+            app.library.page = 0;
+            app.state.page = 0;
+        }
+    }
+
+    fn continue_for_you(&mut self, app: &mut App) {
+        let Some(mut load) = self.for_you_load.take() else {
+            return;
+        };
+        let i = Tab::ForYou as usize;
+        // Many pages contain only Notes. Ask for one page at a time so the
+        // worker can handle other requests between pages.
+        if app.library.tab == Tab::ForYou
+            && app.reader.is_none()
+            && self.open.is_none()
+            && load.remaining > 0
+            && self.feeds[i].items.len().saturating_sub(load.first_count) < FOR_YOU_ARTICLES
+            && let Some(cursor) = self.feeds[i].cursor.clone()
+            && self.queue_feed(Tab::ForYou, Some(cursor), true)
+        {
+            load.remaining -= 1;
+            self.for_you_load = Some(load);
             app.library.loading_posts[i] = true;
         }
     }
@@ -661,6 +731,15 @@ impl Live {
         }
         app.library.more_posts[tab as usize] = feed.cursor.is_some();
         app.library.lists[tab as usize] = feed.items.clone();
+        if tab == Tab::ForYou {
+            let saved: HashSet<_> = app.library.lists[Tab::Saved as usize]
+                .iter()
+                .map(|item| item.id)
+                .collect();
+            for item in &mut app.library.lists[tab as usize] {
+                item.saved |= saved.contains(&item.id);
+            }
+        }
         for item in &mut app.library.lists[tab as usize] {
             if let Some(state) = app.state.posts.get(&item.id) {
                 item.downloaded |= state.downloaded;
@@ -740,7 +819,7 @@ impl Live {
     }
 
     fn request_feeds(&mut self, hide_media: bool) {
-        for tab in Tab::ALL {
+        for tab in [Tab::Inbox, Tab::Saved, Tab::History] {
             self.queue_feed(tab, None, hide_media);
         }
     }
@@ -816,6 +895,7 @@ impl Live {
                     app.library.account_label = Some("Substack".into());
                     app.library.connection = Connection::Online;
                     self.request_feeds(app.library.settings.hide_media);
+                    self.load_for_you_if_empty(app);
                     let _ = self.jobs.send(Job::Flush);
                     let _ = self.jobs.send(Job::Expiry);
                 }
@@ -841,7 +921,11 @@ impl Live {
                     if tab == Tab::Inbox && !append {
                         app.library.last_refresh = Some("Updated just now".into());
                     }
-                    let mut merged = self.feeds[tab as usize].clone();
+                    let mut merged = if tab == Tab::ForYou && !append {
+                        Feed::default()
+                    } else {
+                        self.feeds[tab as usize].clone()
+                    };
                     let first = merged.items.is_empty();
                     let count = feed
                         .items
@@ -864,11 +948,13 @@ impl Live {
                     } else {
                         self.apply_feed(app, tab, merged);
                     }
+                    if tab == Tab::ForYou {
+                        self.continue_for_you(app);
+                    }
                     if append
                         && let Some((pending, page)) = self.advance_page
                         && pending == tab
                     {
-                        self.advance_page = None;
                         if app.library.tab == tab
                             && app.library.page == page
                             && app.library.menu.is_none()
@@ -879,6 +965,9 @@ impl Live {
                         {
                             app.library.page += 1;
                             app.state.page = app.library.page;
+                            self.advance_page = None;
+                        } else if !self.feed_pending[tab as usize] {
+                            self.advance_page = None;
                         }
                     }
                     let i = tab as usize;
@@ -891,6 +980,10 @@ impl Live {
                     if tab == Tab::Saved && !append {
                         self.auto_download(app);
                     }
+                }
+                Done::Feed(Tab::ForYou, _, Err(_)) => {
+                    self.for_you_load = None;
+                    app.library.for_you_error = true;
                 }
                 Done::Feed(_, _, Err(error)) if error.starts_with("HTTP 401") => {
                     self.signed_in = false;
@@ -1132,6 +1225,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                     Tab::Inbox => "inbox/top?inboxType=inbox&surface=inbox_all&limit=20",
                     Tab::Saved => "reader/saved?filter=all",
                     Tab::History => "reader/posts?inboxType=seen&limit=20",
+                    Tab::ForYou => "reader/feed?tab=for-you",
                 };
                 let route = if let Some(cursor) = cursor.as_ref() {
                     format!(
@@ -1607,9 +1701,10 @@ fn import(client: &mut Client, cookie: &str) -> Outcome<()> {
 }
 
 fn feed_path(tab: Tab) -> PathBuf {
-    Path::new(BASE)
-        .join("data/lists")
-        .join(format!("{}.json", tab.name().to_lowercase()))
+    Path::new(BASE).join("data/lists").join(format!(
+        "{}.json",
+        tab.name().to_lowercase().replace(' ', "-")
+    ))
 }
 fn post_path(id: u64) -> PathBuf {
     Path::new(BASE)
@@ -1871,7 +1966,7 @@ mod tests {
             let (finished, done) = mpsc::channel();
             let mut app = App::new(Library::default(), State::default(), 632, 842);
             app.state.settings.sync_read_state = true;
-            let mut feeds = [Feed::default(), Feed::default(), Feed::default()];
+            let mut feeds = std::array::from_fn(|_| Feed::default());
             feeds[0].items.push(ListItem {
                 id: 42,
                 ..ListItem::default()

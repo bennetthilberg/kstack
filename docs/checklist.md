@@ -34,6 +34,7 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 - [ ] Turn pages with taps and swipes in both directions. In dark mode, look for a white flash or traces of the previous page.
 - [ ] Read at your usual text size. Check the space above and below the text and the smaller footer near the bottom edge.
 - [x] Opened Kindle Quick Settings from the upper-right corner. Brightness and warmth responded, and closing the panel brought back the same page.
+- [x] Checked that the article stayed visible beneath Quick Settings while using the stock brightness slider.
 - [x] Opened Kindle Quick Settings from the reader menu. The stock Dark Mode switch updated kstack, and All Settings stayed open until we returned.
 - [x] Turned six pages in dark mode on the Kindle. The display driver accepted the dark waveform for every turn.
 - [x] Opened and closed an image on the Kindle. The page matched afterward.
@@ -54,5 +55,7 @@ Open `kstack` in the Library. Use the laptop sign-in page on the Kindle if Subst
 - [x] Opened a picture in a cached paid post with Wi-Fi off. Closing the picture brought back the same page.
 - [x] Timed the same cached post on both versions. It opened in about 0.12 seconds on 0.1.2, down from 8 seconds on 0.1.1.
 - [x] Opened a post that was not on the Kindle. The list showed “Opening post…” while it loaded.
+- [x] Opened For You on the signed-in Kindle, opened one recommendation, and swiped to load more articles.
+- [ ] Try For You during normal reading. Check whether the mix of articles is useful.
 - [ ] Open a post you have already read right after starting kstack. Does it feel quick while the lists refresh?
 - [ ] Use the packaged reader for one day. Note any slow page turns, visible traces, missed taps, or places where you lose your position.

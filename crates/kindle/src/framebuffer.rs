@@ -256,6 +256,10 @@ impl Framebuffer {
         set_grey(&self.file, if enabled { 2 } else { 1 })
     }
 
+    pub fn inverted(&self) -> io::Result<bool> {
+        Ok(var(&self.file)?.grey == 2)
+    }
+
     pub fn draw(&mut self, frame: &[u8], rect: Rect, waveform: u32, full: bool) -> io::Result<()> {
         assert_eq!(frame.len(), self.width * self.height);
         // The mapping lives for as long as this struct. The program owns the

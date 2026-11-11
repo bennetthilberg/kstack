@@ -12,6 +12,7 @@ fn library_screens_match_reference_pixels() {
         "inbox",
         "saved",
         "history",
+        "for-you",
         "offline",
         "settings",
         "row-menu",

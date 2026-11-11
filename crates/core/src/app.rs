@@ -84,7 +84,7 @@ impl App {
             last_page_at: Instant::now(),
             back_stack: Vec::new(),
         };
-        app.library.tab = Tab::ALL[app.state.tab.min(2)];
+        app.library.tab = Tab::from_index(app.state.tab);
         app.library.page = app.state.page;
         app.library.settings = app.state.settings.clone();
         app.library.reading_speed = app.state.wpm;

@@ -47,16 +47,23 @@ pub enum Tab {
     Inbox,
     Saved,
     History,
+    ForYou,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::Inbox, Self::Saved, Self::History];
+    pub const ALL: [Self; 4] = [Self::Inbox, Self::Saved, Self::History, Self::ForYou];
+    pub const COUNT: usize = Self::ALL.len();
+
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Inbox => "Inbox",
             Self::Saved => "Saved",
             Self::History => "History",
+            Self::ForYou => "For You",
         }
     }
 
@@ -65,6 +72,7 @@ impl Tab {
             Self::Inbox => "inbox",
             Self::Saved => "bookmark",
             Self::History => "history",
+            Self::ForYou => "foryou",
         }
     }
 }
@@ -108,7 +116,7 @@ pub enum Menu {
 }
 
 pub struct Library {
-    pub lists: [Vec<ListItem>; 3],
+    pub lists: [Vec<ListItem>; Tab::COUNT],
     pub tab: Tab,
     pub page: usize,
     pub menu: Option<Menu>,
@@ -119,9 +127,10 @@ pub struct Library {
     pub downloads: Option<(usize, usize)>,
     pub session_expiring: bool,
     pub continue_reading: Option<ListItem>,
-    pub page_count_hint: [usize; 3],
-    pub more_posts: [bool; 3],
-    pub loading_posts: [bool; 3],
+    pub page_count_hint: [usize; Tab::COUNT],
+    pub more_posts: [bool; Tab::COUNT],
+    pub loading_posts: [bool; Tab::COUNT],
+    pub for_you_error: bool,
     pub opening_post: bool,
     pub reading_speed: u32,
     pub clock: String,
@@ -147,9 +156,10 @@ impl Default for Library {
             downloads: None,
             session_expiring: false,
             continue_reading: None,
-            page_count_hint: [0; 3],
-            more_posts: [false; 3],
-            loading_posts: [false; 3],
+            page_count_hint: [0; Tab::COUNT],
+            more_posts: [false; Tab::COUNT],
+            loading_posts: [false; Tab::COUNT],
+            for_you_error: false,
             opening_post: false,
             reading_speed: 230,
             clock: String::new(),

@@ -100,3 +100,36 @@ fn a_slow_swipe_pages_the_list_instead_of_opening_a_row_menu() {
     assert_eq!(app.library.page, 1);
     assert!(app.library.menu.is_none());
 }
+#[test]
+fn for_you_keeps_ranked_articles_and_skips_other_feed_items() {
+    let feed = Feed::parse(
+        &json!({
+            "items": [
+                {"type": "comment", "post": {"id": 31, "type": "newsletter", "title": "Linked in a Note"}},
+                {"type": "post", "post": {"id": 8, "type": "newsletter", "title": "First article"},
+                    "context": {"fallbackReason": "Because you read other articles like this"}},
+                {"type": "post", "post": {"id": 12, "type": "video", "title": "Video"}},
+                {"type": "post", "post": {"id": 8, "type": "newsletter", "title": "Duplicate"}},
+                {"type": "post", "post": {"id": 2, "type": "newsletter", "title": "Second article",
+                    "post_date": "2024-06-03T12:00:00Z"},
+                    "context": {"fallbackReason": "//TODO: create fallback reasons"}},
+                {"type": "post", "isMuted": true,
+                    "post": {"id": 22, "type": "newsletter", "title": "Muted"}}
+            ],
+            "nextCursor": "more"
+        }),
+        Tab::ForYou,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        feed.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [8, 2]
+    );
+    assert_eq!(
+        feed.items[0].time,
+        "Because you read other articles like this"
+    );
+    assert!(feed.items[1].time.starts_with("Jun "));
+    assert_eq!(feed.cursor.as_deref(), Some("more"));
+}

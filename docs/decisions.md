@@ -10,7 +10,11 @@ The launcher waits for the Library runner to return to Home. kstack puts an empt
 
 The reader now uses the Kindle driver's dark mode by default. Dark page turns use GLKW16 and skip the periodic cleaning refresh. The display test still lets you compare both dark modes.
 
-The upper-right corner and the reader's three-dot menu open Kindle Quick Settings. kstack gives the display and touchscreen back to the Kindle until the panel closes.
+The upper-right corner and the reader's three-dot menu open Kindle Quick Settings. kstack gives the display and touchscreen back to the Kindle. Once the panel opens, kstack puts a copy of the reading page beneath it in a window that lets touches pass through.
+
+## Recommendations
+
+For You keeps the article order from Substack's signed-in feed. It skips Notes, videos, and podcasts. It asks for more recommendations one feed page at a time because some pages contain few articles.
 
 ## Sign-in
 

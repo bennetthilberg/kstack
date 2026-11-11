@@ -3,7 +3,7 @@ use crate::{
     ink::{self, PowerEvents},
     input::{Input, Touch},
     live::Live,
-    screen::ScreenCover,
+    screen::{ScreenCover, SettingsWindow},
 };
 use kstack_core::{
     app::{App, Effect, PreparedPage},
@@ -27,24 +27,70 @@ const DATA: &str = "/mnt/us/kstack/data";
 
 struct KindleSettings {
     dark_before: Option<bool>,
-    window: Option<Window>,
+    window: Option<SettingsWindow>,
+    opened: bool,
+    retry_open: bool,
     wait_until: Instant,
+    article_inverted: bool,
+    backdrop: Option<BackdropPlacement>,
+    backdrop_failed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BackdropPlacement {
+    anchor: Window,
+    invert: bool,
 }
 
 impl KindleSettings {
-    fn still_open(&mut self, cover: &ScreenCover) -> Result<bool> {
+    fn poll_window(&mut self, cover: &ScreenCover) -> Result<Option<SettingsWindow>> {
         if let Some(window) = self.window
-            && cover.is_visible(window)?
+            && cover.is_visible(window.id)?
         {
             self.wait_until = Instant::now() + Duration::from_millis(200);
-            return Ok(true);
+            return Ok(Some(window));
         }
-        if let Some(window) = cover.settings_window()? {
-            self.window = Some(window);
+        self.window = cover.settings_window()?;
+        if self.window.is_some() {
+            self.opened = true;
             self.wait_until = Instant::now() + Duration::from_millis(200);
-            return Ok(true);
         }
-        Ok(Instant::now() < self.wait_until)
+        Ok(self.window)
+    }
+
+    fn show_article(
+        &mut self,
+        cover: &mut ScreenCover,
+        fb: &Framebuffer,
+        pixels: &[u8],
+        anchor: Window,
+    ) {
+        if self.backdrop_failed {
+            return;
+        }
+        let result = (|| -> Result<()> {
+            let invert = self.article_inverted != fb.inverted()?;
+            let placement = BackdropPlacement { anchor, invert };
+            if self.backdrop == Some(placement) {
+                return Ok(());
+            }
+            if self.backdrop.is_none_or(|old| old.invert != invert) {
+                cover.paint_backdrop(pixels, invert)?;
+            }
+            cover.show_backdrop(anchor)?;
+            self.backdrop = Some(placement);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Could not show the article behind Quick Settings: {error}");
+            self.hide_article(cover);
+            self.backdrop_failed = true;
+        }
+    }
+
+    fn hide_article(&mut self, cover: &ScreenCover) {
+        cover.hide_backdrop();
+        self.backdrop = None;
     }
 }
 
@@ -73,7 +119,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     } else {
         demo::prepare(state, fb.width, fb.height, None)
     };
-    let cover = ScreenCover::new()?;
+    let mut cover = ScreenCover::new()?;
     app.kindle_quick_settings = cover.supports_quick_settings();
     let faces = app.gfx.fonts.load_device_faces(
         &[
@@ -124,6 +170,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 input.grab(false)?;
                 if kindle_settings.is_none() {
                     framebuffer::release(framebuffer_state)?;
+                } else if let Some(settings) = &mut kindle_settings {
+                    settings.hide_article(&cover);
                 }
                 cover.hide()?;
                 sleeping = true;
@@ -165,11 +213,29 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             continue;
         }
         if let Some(settings) = &mut kindle_settings {
-            if settings.still_open(&cover)? {
+            if let Some(window) = settings.poll_window(&cover)? {
+                if window.quick {
+                    settings.show_article(&mut cover, &fb, &app.frame.pixels, window.id);
+                } else if settings.backdrop.is_some() {
+                    settings.hide_article(&cover);
+                }
                 thread::sleep(Duration::from_millis(45));
                 continue;
             }
-            if settings.window.is_none() {
+            if Instant::now() < settings.wait_until {
+                thread::sleep(Duration::from_millis(45));
+                continue;
+            }
+            if !settings.opened && settings.retry_open {
+                settings.retry_open = false;
+                let _ = Command::new("xrefresh").status();
+                thread::sleep(Duration::from_millis(250));
+                if cover.open_quick_settings().is_ok() {
+                    settings.wait_until = Instant::now() + Duration::from_millis(1200);
+                    continue;
+                }
+            }
+            if !settings.opened {
                 eprintln!("Kindle Quick Settings did not open.");
                 if let Some(reader) = &mut app.reader {
                     reader.overlay = Overlay::Appearance(Aa::Light);
@@ -195,6 +261,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             night = set_theme(&mut app, &fb)?;
             input.grab(true)?;
             cover.show()?;
+            cover.hide_backdrop();
             set_status_bar(false);
             refresh(&mut app, &mut fb, Refresh::Repaint, None, live.as_mut())?;
             prepare_after = Some(Instant::now() + Duration::from_millis(100));
@@ -297,10 +364,20 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 if effect == Effect::KindleSettings {
                     save(&app, state_path);
                     pending_write = false;
+                    app.render();
                     input.grab(false)?;
                     framebuffer::release(framebuffer_state)?;
+                    let mut settings = KindleSettings {
+                        dark_before: stock_dark(),
+                        window: None,
+                        opened: false,
+                        retry_open: true,
+                        wait_until: Instant::now(),
+                        article_inverted: night,
+                        backdrop: None,
+                        backdrop_failed: false,
+                    };
                     cover.hide()?;
-                    let dark_before = stock_dark();
                     // The stock status bar must draw before it can receive the swipe.
                     set_status_bar(true);
                     let _ = Command::new("xrefresh").status();
@@ -312,11 +389,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                             Duration::ZERO
                         }
                     };
-                    kindle_settings = Some(KindleSettings {
-                        dark_before,
-                        window: None,
-                        wait_until: Instant::now() + wait,
-                    });
+                    settings.wait_until = Instant::now() + wait;
+                    kindle_settings = Some(settings);
                     next_page = None;
                     feedback = None;
                     continue;

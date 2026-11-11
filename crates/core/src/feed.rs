@@ -47,13 +47,23 @@ impl Feed {
                 .get("post")
                 .or_else(|| id(entry).and_then(|id| posts_by_id.get(&id).copied()))
                 .unwrap_or(entry);
+            if tab == Tab::ForYou
+                && (entry["type"].as_str() != Some("post")
+                    || post["type"].as_str() != Some("newsletter")
+                    || text(&post["title"]).is_none()
+                    || entry["isMuted"].as_bool() == Some(true))
+            {
+                continue;
+            }
             let Some(id) = id(post).or_else(|| id(entry)) else {
                 continue;
             };
             if !used.insert(id) {
                 continue;
             }
-            let inbox = post.get("inboxItem").unwrap_or(&Value::Null);
+            let inbox = field(post, &["inboxItem"])
+                .or_else(|| field(&entry["context"], &["inboxItemInfo"]))
+                .unwrap_or(&Value::Null);
             let value = |keys: &[&str]| {
                 field(post, keys)
                     .or_else(|| field(entry, keys))
@@ -106,14 +116,27 @@ impl Feed {
                 Tab::History => value(&["seen_at", "updated_at", "content_date"]),
                 Tab::Inbox => field(entry, &["content_date", "inbox_date"])
                     .or_else(|| field(post, &["post_date", "postDate"])),
+                Tab::ForYou => field(post, &["post_date", "postDate"]),
             }
             .and_then(Value::as_str)
             .unwrap_or_default();
-            let (label, day) = date_label(timestamp, tab);
-            let fraction = value(&["read_progress"])
+            let (mut label, day) = date_label(timestamp, tab);
+            if tab == Tab::ForYou
+                && let Some(reason) = ["reason", "fallbackReason"]
+                    .iter()
+                    .find_map(|key| text(&entry["context"][*key]))
+                    .filter(|reason| {
+                        !reason.starts_with("//")
+                            && !reason.contains(['<', '\n'])
+                            && reason.chars().count() <= 160
+                    })
+            {
+                label = reason.to_owned();
+            }
+            let server_fraction = value(&["read_progress", "readProgress"])
                 .and_then(Value::as_f64)
-                .unwrap_or_default()
-                .clamp(0.0, 1.0) as f32;
+                .map(|fraction| fraction.clamp(0.0, 1.0) as f32);
+            let fraction = server_fraction.unwrap_or_default();
             let preview = string(&["audience"]) == "only_paid"
                 && ["is_preview", "free_unlock_required", "hidden"]
                     .iter()
@@ -135,14 +158,18 @@ impl Feed {
                 },
                 words,
                 fraction,
-                server_fraction: Some(fraction),
+                server_fraction: if tab == Tab::ForYou {
+                    server_fraction
+                } else {
+                    Some(fraction)
+                },
                 unread: tab == Tab::Inbox
                     && field(entry, &["seen_at"]).is_none()
                     && fraction == 0.0,
                 finished: fraction >= 0.97,
                 saved: tab == Tab::Saved
                     || value(&["saved_at", "savedAt"]).is_some()
-                    || value(&["is_saved"]).and_then(Value::as_bool) == Some(true),
+                    || value(&["is_saved", "isSaved"]).and_then(Value::as_bool) == Some(true),
                 cover_url: value(&["cover_image", "cover_photo_url"])
                     .and_then(Value::as_str)
                     .filter(|src| !src.is_empty())
@@ -274,7 +301,7 @@ fn date_label(timestamp: &str, tab: Tab) -> (String, Option<String>) {
         }
         Tab::Inbox if days == 1 => ("Yesterday".into(), None),
         Tab::Inbox if days < 7 => (date.weekday().to_string(), None),
-        Tab::Inbox => (short_date, None),
+        Tab::Inbox | Tab::ForYou => (short_date, None),
         Tab::Saved if days == 0 => ("Saved today".into(), None),
         Tab::Saved if days < 7 => (format!("Saved {days}d ago"), None),
         Tab::Saved => (format!("Saved {short_date}"), None),
