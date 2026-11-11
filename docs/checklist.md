@@ -26,6 +26,15 @@ Run `cargo run -p sim --bin kstack-sim` on the Mac if you want to try the librar
 - [ ] Swipe in the Inbox to turn a page. Does each page show whole rows?
 - [ ] Long-press an Inbox row. Is the menu easy to read without hiding more of the list than needed?
 
+## Search
+
+- [x] Searched for posts on the signed-in Kindle. The arrow and swipe turned pages, and page five loaded from a second batch. Back from a post returned to the same query and page.
+- [x] Found Construction Physics under Publications, paged through its archive, and opened a post from a later page.
+- [x] Checked the keyboard, recent searches, and the prompt to edit an unmatched query.
+- [x] Typed and turned a results page in driver dark mode on the Kindle. The keyboard pixels stayed the same while typing, and the driver did not receive a full-screen update.
+- [x] Found and opened a cached post through Library search with Wi-Fi off.
+- [ ] Look up something you saved a while ago and a publication you follow. See how the keyboard and page controls feel in normal use.
+
 ## Reader test on the Kindle
 
 Open `kstack reader test` in the Library. If it opens to a reading page, tap near the top and use the back arrow to return to the Inbox. The sample article is `Why the Lock-Keepers Left`.

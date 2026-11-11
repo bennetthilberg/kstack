@@ -5,7 +5,7 @@ The package installs on the Kindle Paperwhite with KPM 0.2.4. The Kindle has a d
 | Milestone | Result |
 |---|---|
 | Display and sign-in probes | The display test returned to the Kindle home screen after an Exit tap and a forced kill. The owner comparison of the two dark modes is pending. |
-| Library screens | The Mac renderer draws seven library screens in both themes. The pixel tests cover all 14 images. |
+| Library screens | The Mac renderer draws eight library screens in both themes. The pixel tests cover all 16 images. |
 | Reader | The simulator opens the sample article and 39 public Substack fixtures. Tests cover pagination, footnotes, and position restore. The reader layouts still differ from the mockups in some line breaks and spacing. |
 | Kindle reader | The Kindle reopened the fixture to the same pixels after quitting and waking. Five sleep and wake cycles in a 79-second exercise kept the same page through stock redraws. A forced kill restored Home and its status bar. The one-hour trial and physical display checks are pending. |
 | Live Substack | Inbox, Saved, and History loaded on a signed-in Kindle. The Kindle opened a paid article using the account's existing access, reached page nine of nine, and reopened the last page offline. |
@@ -37,6 +37,8 @@ In 0.1.3, the reading page uses less space at the top and bottom. The progress l
 In 0.1.4, the article stays visible beneath Quick Settings once the panel opens. The Kindle test matched the exposed part of the page before and after opening the panel, changed the brightness, and returned to the same reading page.
 
 The For You tab on the signed-in Kindle loaded seven articles in its first batch. A recommendation opened in the reader, and a swipe added more articles in the order Substack sent them.
+
+In 0.1.5, the library header opens search. The signed-in Kindle paged through Substack post results and the Construction Physics archive. Back from a post kept the same query and result page. With Wi-Fi off, Library search found and opened the same cached post. The update kept the Kindle's original sign-in, lists, and reading position.
 
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 

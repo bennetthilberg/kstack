@@ -112,6 +112,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             comments::render(&mut frame, &mut Graphics::default(), &view, &library);
         }
+        "search" | "search-edit" | "search-publications" | "search-empty" => {
+            use kstack_core::{
+                model::Tab,
+                search::{Batch, Publication, Query, Row, Scope, Search},
+                ui::search,
+            };
+            let library = sim::library("inbox", fixtures.as_deref())?;
+            let scope = if screen == "search-publications" {
+                Scope::Publications
+            } else {
+                Scope::Posts
+            };
+            let mut view = Search::new(frame.logical_height());
+            view.start(scope);
+            if screen == "search-edit" {
+                for query in ["night trains", "slow machines", "canal automation"] {
+                    view.draft = query.into();
+                    view.submit();
+                    view.back();
+                    view.start(scope);
+                }
+            } else {
+                view.draft = if screen == "search-empty" {
+                    "cannal authomation"
+                } else {
+                    "canal automation"
+                }
+                .into();
+                let request = view.submit().unwrap();
+                let batch = match scope {
+                    Scope::Publications => Batch {
+                        rows: [
+                            ("Field Theory", "Nora Vale", "fieldtheory"),
+                            ("Slow Machines", "Alex Song", "slowmachines"),
+                            ("Paper Trail", "Lily Rhodes", "papertrail"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (name, author, subdomain))| {
+                            Row::Publication(Publication {
+                                id: i as u64 + 1,
+                                name: name.into(),
+                                author: author.into(),
+                                subdomain: subdomain.into(),
+                                logo: None,
+                            })
+                        })
+                        .collect(),
+                        next: None,
+                    },
+                    _ if screen == "search-empty" => Batch::default(),
+                    _ => Batch {
+                        rows: library.lists[Tab::Inbox as usize]
+                            .iter()
+                            .take(20)
+                            .cloned()
+                            .map(|mut item| {
+                                item.unread = false;
+                                Row::Post(item)
+                            })
+                            .collect(),
+                        next: Some(Query::Posts {
+                            text: view.draft.clone(),
+                            page: 1,
+                        }),
+                    },
+                };
+                view.complete(&request, Ok(batch));
+            }
+            search::render(
+                &mut frame,
+                &mut Graphics::default(),
+                &view,
+                &library,
+                Some(&sim::thumbnails()),
+                &Default::default(),
+            );
+        }
         _ => {
             library::render(
                 &mut frame,

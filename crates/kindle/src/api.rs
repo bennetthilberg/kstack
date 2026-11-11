@@ -18,6 +18,7 @@ pub struct Client {
     agent: ureq::Agent,
     cookies: CookieStore,
     last_request: Option<Instant>,
+    retry_delays: &'static [u64],
 }
 
 impl Default for Client {
@@ -31,7 +32,10 @@ impl Client {
         let path = Path::new("/var/local/kstack/cookies.json");
         let file = match fs::File::open(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.cookies = CookieStore::default();
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         };
         self.cookies =
@@ -96,6 +100,14 @@ impl Client {
     }
 
     pub fn new() -> Self {
+        Self::with_limits(Duration::from_secs(20), &[2, 4, 8, 16, 0])
+    }
+
+    pub fn for_search() -> Self {
+        Self::with_limits(Duration::from_secs(8), &[0])
+    }
+
+    fn with_limits(timeout: Duration, retry_delays: &'static [u64]) -> Self {
         let tls = ureq::tls::TlsConfig::builder()
             .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
             .build();
@@ -103,13 +115,14 @@ impl Client {
             .tls_config(tls)
             .http_status_as_error(false)
             .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(timeout))
             .build()
             .into();
         Self {
             agent,
             cookies: CookieStore::default(),
             last_request: None,
+            retry_delays,
         }
     }
 
@@ -192,7 +205,7 @@ impl Client {
         payload: Option<&Value>,
         signed_in: bool,
     ) -> Result<Value, String> {
-        for retry_delay in [2, 4, 8, 16, 0] {
+        for &retry_delay in self.retry_delays {
             self.throttle();
             let mut request = ureq::http::Request::builder()
                 .uri(url.as_str())

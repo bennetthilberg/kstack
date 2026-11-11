@@ -12,6 +12,7 @@ pub const DESIGN_HEIGHT: usize = 1680;
 pub mod model;
 pub mod paginate;
 pub mod queue;
+pub mod search;
 
 pub mod store;
 

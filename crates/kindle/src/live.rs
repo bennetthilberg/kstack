@@ -5,6 +5,7 @@ use kstack_core::{
     gfx::{Bitmap, Frame, Rect},
     model::{Connection, Library, Tab},
     queue::{Change, Entry, Queue},
+    search::{self, Batch, Failure, Query, Request, Row},
     store,
     ui::{
         auth::{self, Action, Auth, Screen},
@@ -22,7 +23,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
@@ -71,6 +72,7 @@ enum Done {
     Comments(Outcome<Vec<Comment>>),
     Linked(String, Outcome<Article>),
     Expiry(bool),
+    Search(Request, Outcome<Batch>),
 }
 
 enum Background {
@@ -114,9 +116,41 @@ struct ForYouLoad {
     remaining: u8,
 }
 
+struct SearchWorker {
+    requests: Sender<(Request, bool)>,
+    generation: Arc<AtomicU64>,
+}
+
+impl SearchWorker {
+    fn spawn(done: Sender<Done>) -> Self {
+        let (requests, incoming) = mpsc::channel::<(Request, bool)>();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
+        thread::spawn(move || {
+            let mut client = Client::for_search();
+            while let Ok((request, hide_media)) = incoming.recv() {
+                if latest.load(Ordering::Relaxed) != request.generation {
+                    continue;
+                }
+                let _ = client.load_session();
+                let result = kstack_kindle::search::fetch(&mut client, &request.query, hide_media);
+                if latest.load(Ordering::Relaxed) == request.generation {
+                    let _ = done.send(Done::Search(request, result));
+                }
+            }
+        });
+        Self {
+            requests,
+            generation,
+        }
+    }
+}
+
 pub struct Live {
     jobs: Sender<Job>,
     cache: Sender<OpenRequest>,
+    search: SearchWorker,
+    search_covers: Vec<String>,
     done: Receiver<Done>,
     auth: Option<Auth>,
     hits: Vec<(Rect, Action)>,
@@ -150,18 +184,20 @@ impl Live {
         let (cache, cached_requests) = mpsc::channel();
         let cache_jobs = jobs.clone();
         let cache_done = outgoing.clone();
+        let search = SearchWorker::spawn(outgoing.clone());
         thread::spawn(move || cache_worker(cached_requests, cache_jobs, cache_done));
         thread::spawn(move || worker(incoming, outgoing));
         let feeds = std::array::from_fn(|index| {
             store::read(&feed_path(Tab::ALL[index])).unwrap_or_default()
         });
-        Self::with_workers(app, jobs, cache, done, feeds)
+        Self::with_workers(app, jobs, cache, search, done, feeds)
     }
 
     fn with_workers(
         app: &mut App,
         jobs: Sender<Job>,
         cache: Sender<OpenRequest>,
+        search: SearchWorker,
         done: Receiver<Done>,
         feeds: [Feed; Tab::COUNT],
     ) -> Self {
@@ -182,6 +218,8 @@ impl Live {
         let mut live = Self {
             jobs,
             cache,
+            search,
+            search_covers: Vec::new(),
             done,
             auth: None,
             hits: Vec::new(),
@@ -398,6 +436,13 @@ impl Live {
     }
 
     pub fn effect(&mut self, app: &mut App, effect: &Effect) {
+        self.search
+            .generation
+            .store(app.search.generation(), Ordering::Relaxed);
+        if let Effect::Search(request) = effect {
+            self.start_search(app, request);
+        }
+        self.queue_search_covers(app);
         if let Effect::Follow(url) = effect {
             self.link_from = app.reader.as_ref().map(|reader| reader.article.id);
             let _ = self.jobs.send(Job::Follow(url.clone()));
@@ -494,6 +539,63 @@ impl Live {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn start_search(&self, app: &mut App, request: &Request) {
+        if let Query::Library(query) = &request.query {
+            let offline = app.library.connection != Connection::Online;
+            let mut batch = search::library_matches(&app.library, &app.state, query, |id| {
+                !offline || app.articles.contains_key(&id) || post_path(id).is_file()
+            });
+            if offline {
+                for row in &mut batch.rows {
+                    if let Row::Post(post) = row {
+                        post.downloaded = true;
+                    }
+                }
+            }
+            app.search.complete(request, Ok(batch));
+        } else if app.library.connection == Connection::WifiOff {
+            app.search.complete(request, Err(Failure::Offline));
+        } else if self
+            .search
+            .requests
+            .send((request.clone(), app.library.settings.hide_media))
+            .is_err()
+        {
+            app.search.complete(request, Err(Failure::Unavailable));
+        }
+    }
+
+    fn queue_search_covers(&mut self, app: &App) {
+        if !app.search.active
+            || app.search.editing
+            || app.reader.is_some()
+            || app.library.connection != Connection::Online
+            || !app.library.settings.thumbnails
+        {
+            return;
+        }
+        let urls: Vec<_> = app
+            .search
+            .visible()
+            .iter()
+            .filter_map(Row::cover)
+            .map(str::to_owned)
+            .collect();
+        if urls == self.search_covers {
+            return;
+        }
+        self.search_covers = urls;
+        let missing: Vec<_> = self
+            .search_covers
+            .iter()
+            .filter(|url| !app.images.contains_key(&format!("thumb:{url}")))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let _ = self.jobs.send(Job::Thumbnails(missing));
         }
     }
 
@@ -862,7 +964,6 @@ impl Live {
             }
         }
         while let Ok(result) = self.done.try_recv() {
-            changed = true;
             // A cached article can open before the server checks the stored
             // session. Only send these reads if that same session still works.
             if let Done::Session(status) = &result
@@ -960,6 +1061,7 @@ impl Live {
                             && app.library.menu.is_none()
                             && !app.library.settings_open
                             && app.reader.is_none()
+                            && !app.search.active
                             && !self.showing_auth()
                             && page + 1 < kstack_core::ui::library::page_count(&app.library)
                         {
@@ -1034,7 +1136,9 @@ impl Live {
                         self.pending_opens.remove(&id);
                         self.open.take_if(|open| open.id == id).is_some()
                     };
-                    if requested && app.library.connection != Connection::WifiOff {
+                    if requested && !download && app.search.active && app.reader.is_none() {
+                        app.search.open_failed = true;
+                    } else if requested && app.library.connection != Connection::WifiOff {
                         app.library.connection = Connection::Offline;
                     }
                 }
@@ -1092,7 +1196,33 @@ impl Live {
                         auth.error = Some(error);
                     }
                 }
+                Done::Search(request, result) => {
+                    let result = result
+                        .map(|mut batch| {
+                            for row in &mut batch.rows {
+                                if let Row::Post(post) = row
+                                    && let Some(state) = app.state.posts.get(&post.id)
+                                {
+                                    search::apply_post_state(post, state);
+                                }
+                            }
+                            batch
+                        })
+                        .map_err(|_| {
+                            if app.library.connection == Connection::Online {
+                                Failure::Unavailable
+                            } else {
+                                Failure::Offline
+                            }
+                        });
+                    if app.search.complete(&request, result) && app.reader.is_none() {
+                        changed = true;
+                        self.queue_search_covers(app);
+                    }
+                    continue;
+                }
             }
+            changed = true;
         }
         let opening = self
             .open
@@ -1971,7 +2101,8 @@ mod tests {
                 id: 42,
                 ..ListItem::default()
             });
-            let mut live = Live::with_workers(&mut app, jobs, cache, done, feeds);
+            let search = SearchWorker::spawn(finished.clone());
+            let mut live = Live::with_workers(&mut app, jobs, cache, search, done, feeds);
             assert!(matches!(sent.try_recv(), Ok(Job::Start)));
 
             live.reading(&app, None, Some((42, 0)));
@@ -2002,7 +2133,8 @@ mod tests {
         let (finished, done) = mpsc::channel();
         let mut app = App::new(Library::default(), State::default(), 632, 842);
         let feeds = std::array::from_fn(|_| Feed::default());
-        let mut live = Live::with_workers(&mut app, jobs, cache, done, feeds);
+        let search = SearchWorker::spawn(finished.clone());
+        let mut live = Live::with_workers(&mut app, jobs, cache, search, done, feeds);
         live.open(2, true, true);
         assert_eq!(requests.try_recv().unwrap().id, 2);
         live.cancel_open(&mut app);

@@ -1,4 +1,4 @@
-use super::{Graphics, components::Painter, reader::qr};
+use super::{Graphics, components::Painter, keyboard, reader::qr};
 use crate::{
     gfx::{BG, Frame, INK, LINE, Rect, SECONDARY, WIDTH},
     text::Style,
@@ -167,7 +167,20 @@ pub fn render(frame: &mut Frame, gfx: &mut Graphics, auth: &Auth) -> Vec<(Rect, 
             if let Some(error) = &auth.error {
                 p.label_fit(40, 363, error, 552, Style::ui(16, 500, INK));
             }
-            keyboard(&mut p, &mut hits, height, auth);
+            hits.extend(
+                keyboard::draw(&mut p, auth.shift, auth.symbols, "Done", !auth.working)
+                    .into_iter()
+                    .map(|(rect, key)| {
+                        let action = match key {
+                            keyboard::Key::Character(c) => Action::Key(c),
+                            keyboard::Key::Shift => Action::Shift,
+                            keyboard::Key::Delete => Action::Delete,
+                            keyboard::Key::Symbols => Action::Symbols,
+                            keyboard::Key::Submit => Action::Send,
+                        };
+                        (rect, action)
+                    }),
+            );
         }
         Screen::Code => {
             let description = auth.error.clone().unwrap_or_else(|| {
@@ -258,88 +271,4 @@ fn link(
     let width = p.label(x, y + 13, label, 16, 600, INK);
     p.frame.rect(Rect::new(x, y + 32, width, 1), INK);
     hits.push((Rect::new(x, y, width.max(52), 52), action));
-}
-
-fn keyboard(p: &mut Painter<'_>, hits: &mut Vec<(Rect, Action)>, height: i32, auth: &Auth) {
-    let top = height - 254;
-    p.frame.rect(Rect::new(0, top, WIDTH, 2), INK);
-    let rows = if auth.symbols {
-        ["1234567890", "!#$%&*+-=", "_'/:;?"]
-    } else {
-        ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-    };
-    for (i, row) in rows.into_iter().enumerate() {
-        let count = row.chars().count() as i32;
-        let x = (WIDTH - count * 62 + 4) / 2;
-        for (index, mut c) in row.chars().enumerate() {
-            if auth.shift {
-                c = c.to_ascii_uppercase();
-            }
-            key(
-                p,
-                hits,
-                Rect::new(x + index as i32 * 62, top + 10 + 60 * i as i32, 58, 56),
-                &c.to_string(),
-                22,
-                Action::Key(c),
-                false,
-            );
-        }
-    }
-    key(
-        p,
-        hits,
-        Rect::new(8, top + 130, 75, 56),
-        "⇧",
-        20,
-        Action::Shift,
-        false,
-    );
-    key(
-        p,
-        hits,
-        Rect::new(549, top + 130, 75, 56),
-        "⌫",
-        20,
-        Action::Delete,
-        false,
-    );
-    for (x, w, label, action, primary) in [
-        (
-            8,
-            82,
-            if auth.symbols { "ABC" } else { "123" },
-            Action::Symbols,
-            false,
-        ),
-        (94, 58, "@", Action::Key('@'), false),
-        (156, 286, "space", Action::Key(' '), false),
-        (446, 58, ".", Action::Key('.'), false),
-        (508, 116, "Done", Action::Send, true),
-    ] {
-        key(
-            p,
-            hits,
-            Rect::new(x, top + 190, w, 56),
-            label,
-            16,
-            action,
-            primary,
-        );
-    }
-}
-
-fn key(
-    p: &mut Painter<'_>,
-    hits: &mut Vec<(Rect, Action)>,
-    rect: Rect,
-    label: &str,
-    size: u16,
-    action: Action,
-    primary: bool,
-) {
-    p.frame
-        .outline(rect, 6, 1, LINE, if primary { INK } else { BG });
-    p.center(rect, label, size, 500, if primary { BG } else { INK });
-    hits.push((rect, action));
 }

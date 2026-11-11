@@ -10,6 +10,7 @@ pub enum Action {
     Tab(Tab),
     Post(usize),
     Continue,
+    Search,
     MainMenu,
     Close,
     Settings,
@@ -201,7 +202,7 @@ pub fn render_with_images(
                     .and_then(|(covers, url)| covers.get(&format!("thumb:{url}")));
                 article_row(
                     &mut painter,
-                    y,
+                    Rect::new(0, y, WIDTH, 132),
                     item,
                     library.reading_speed,
                     (images, cover),
@@ -285,12 +286,14 @@ pub(super) fn status(p: &mut Painter<'_>, library: &Library) {
 fn header(p: &mut Painter<'_>, layout: &mut Layout, library: &Library) {
     p.label(32, 38, library.tab.name(), 28, 700, INK);
     p.rule(0, 87, WIDTH);
+    p.icon(521, 45, "search", 26, INK);
+    layout.add(Rect::new(508, 32, 52, 52), Action::Search);
     p.icon(577, 45, "more", 26, INK);
     layout.add(Rect::new(564, 32, 52, 52), Action::MainMenu);
     if library.new_count > 0 {
         let text = format!("{} new", library.new_count);
         let width = 48 + p.gfx.fonts.width(&text, Style::ui(15, 700, BG)).ceil() as i32;
-        let x = 558 - width;
+        let x = 502 - width;
         p.frame.rounded(Rect::new(x, 41, width, 34), 17, INK);
         p.icon(x + 12, 49, "refresh", 18, BG);
         p.label(x + 36, 48, &text, 15, 700, BG);
@@ -373,15 +376,16 @@ fn title_lines(p: &mut Painter<'_>, text: &str, style: Style, width: i32) -> Vec
     ]
 }
 
-fn article_row(
+pub(super) fn article_row(
     p: &mut Painter<'_>,
-    y: i32,
+    row: Rect,
     item: &ListItem,
     speed: u32,
     (thumbnails, cover): (Option<&Bitmap>, Option<&Bitmap>),
     dim: bool,
     tab: Tab,
 ) {
+    let y = row.y;
     let thumb = item
         .thumbnail
         .filter(|index| (1..=6).contains(index))
@@ -402,7 +406,7 @@ fn article_row(
     let title = title_lines(p, &item.title, style, width);
     let has_subtitle = title.len() == 1 && !item.subtitle.is_empty() && !dim;
     let height = 52 + title.len() as i32 * 26 + if has_subtitle { 24 } else { 0 };
-    let top = y + (132 - height) / 2;
+    let top = y + (row.h - height) / 2;
     let mut meta_x = 32;
     if item.unread && !dim {
         p.frame.rounded(Rect::new(meta_x, top + 6, 8, 8), 4, INK);
@@ -420,14 +424,16 @@ fn article_row(
         &item.publication
     };
     let byline_width = p.label(meta_x, top, byline, meta.size, meta.weight, meta.color);
-    p.label(
-        meta_x + byline_width + 6,
-        top,
-        &format!("·  {}", item.time),
-        15,
-        400,
-        SECONDARY,
-    );
+    if !item.time.is_empty() {
+        p.label(
+            meta_x + byline_width + 6,
+            top,
+            &format!("·  {}", item.time),
+            15,
+            400,
+            SECONDARY,
+        );
+    }
     p.frame.set_clip(None);
     let mut text_y = top + 24;
     for line in title {
@@ -486,7 +492,7 @@ fn article_row(
     if let Some(cover) = cover {
         let side = cover.width.min(cover.height) as i32;
         p.frame.bitmap(
-            Rect::new(508, y + 20, 92, 92),
+            Rect::new(508, y + (row.h - 92) / 2, 92, 92),
             cover,
             Rect::new(
                 (cover.width as i32 - side) / 2,
@@ -498,13 +504,13 @@ fn article_row(
         );
     } else if let Some((index, atlas)) = thumb {
         p.frame.bitmap(
-            Rect::new(508, y + 20, 92, 92),
+            Rect::new(508, y + (row.h - 92) / 2, 92, 92),
             atlas,
             Rect::new(0, (index - 1) as i32 * 184, 184, 184),
             None,
         );
     }
-    p.rule(0, y + 131, WIDTH);
+    p.rule(0, y + row.h - 1, WIDTH);
 }
 
 fn menu_sheet(p: &mut Painter<'_>, layout: &mut Layout, library: &Library, menu: Menu) {

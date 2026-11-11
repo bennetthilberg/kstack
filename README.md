@@ -52,6 +52,12 @@ Dark page turns use the Kindle driver's dark refresh. The full refresh interval 
 
 Open **For You** to find articles from Substack's recommendations. Swipe for more, or choose Refresh from the three-dot menu to get a fresh list.
 
+## Search
+
+Tap the magnifying glass beside the three-dot menu. Choose **Posts**, **Publications**, or **Library**, type a query, then tap **Search**. Tap a publication to browse its latest posts. Swipe or use the arrows to turn result pages. Back takes you from an article to the same results page.
+
+**Library** searches titles, writers, publication names, and subtitles in the lists kstack has loaded. With Wi-Fi off, it shows the posts you can open on the Kindle. Recent searches stay on the Kindle for as long as kstack is open.
+
 ## Uninstall
 
 Exit kstack before you run the uninstall command.

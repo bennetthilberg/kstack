@@ -12,8 +12,25 @@ pub struct Feed {
 
 impl Feed {
     pub fn parse(response: &Value, tab: Tab, hide_media: bool) -> Result<Self, &'static str> {
+        Self::parse_for(response, Some(tab), hide_media)
+    }
+
+    pub fn search(response: &Value, hide_media: bool) -> Result<Self, &'static str> {
+        Self::parse_for(response, None, hide_media)
+    }
+
+    fn parse_for(
+        response: &Value,
+        tab: Option<Tab>,
+        hide_media: bool,
+    ) -> Result<Self, &'static str> {
         let response = response.get("result").unwrap_or(response);
-        let posts = collection(response.get("posts"));
+        let post_key = if tab.is_none() && response.get("results").is_some() {
+            "results"
+        } else {
+            "posts"
+        };
+        let posts = collection(response.get(post_key));
         let posts_by_id: HashMap<_, _> = posts
             .iter()
             .filter_map(|post| id(post).map(|id| (id, *post)))
@@ -29,7 +46,7 @@ impl Feed {
                 .or_else(|| response.get("items")),
         );
         if !response.as_object().is_some_and(|object| {
-            ["inboxItems", "inbox_items", "items", "posts"]
+            ["inboxItems", "inbox_items", "items", post_key]
                 .iter()
                 .any(|key| {
                     object
@@ -47,7 +64,7 @@ impl Feed {
                 .get("post")
                 .or_else(|| id(entry).and_then(|id| posts_by_id.get(&id).copied()))
                 .unwrap_or(entry);
-            if tab == Tab::ForYou
+            if tab == Some(Tab::ForYou)
                 && (entry["type"].as_str() != Some("post")
                     || post["type"].as_str() != Some("newsletter")
                     || text(&post["title"]).is_none()
@@ -71,6 +88,9 @@ impl Feed {
             };
             let string = |keys: &[&str]| value(keys).and_then(Value::as_str).unwrap_or_default();
             let kind = string(&["postType", "type"]);
+            if tab.is_none() && text(&post["title"]).is_none() {
+                continue;
+            }
             let words = value(&["wordcount", "word_count"])
                 .or_else(|| {
                     entry
@@ -108,20 +128,20 @@ impl Feed {
                 .or_else(|| value(&["publisher_name", "publication_name"]).and_then(text))
                 .unwrap_or("Substack");
             let timestamp = match tab {
-                Tab::Saved => value(&["saved_at", "savedAt"]).or_else(|| {
+                Some(Tab::Saved) => value(&["saved_at", "savedAt"]).or_else(|| {
                     entry
                         .get("context")
                         .and_then(|value| value.get("timestamp"))
                 }),
-                Tab::History => value(&["seen_at", "updated_at", "content_date"]),
-                Tab::Inbox => field(entry, &["content_date", "inbox_date"])
+                Some(Tab::History) => value(&["seen_at", "updated_at", "content_date"]),
+                Some(Tab::Inbox) => field(entry, &["content_date", "inbox_date"])
                     .or_else(|| field(post, &["post_date", "postDate"])),
-                Tab::ForYou => field(post, &["post_date", "postDate"]),
+                Some(Tab::ForYou) | None => field(post, &["post_date", "postDate"]),
             }
             .and_then(Value::as_str)
             .unwrap_or_default();
-            let (mut label, day) = date_label(timestamp, tab);
-            if tab == Tab::ForYou
+            let (mut label, day) = date_label(timestamp, tab.unwrap_or(Tab::ForYou));
+            if tab == Some(Tab::ForYou)
                 && let Some(reason) = ["reason", "fallbackReason"]
                     .iter()
                     .find_map(|key| text(&entry["context"][*key]))
@@ -149,7 +169,7 @@ impl Feed {
                 author,
                 time: label,
                 day,
-                opened_at: if tab == Tab::History {
+                opened_at: if tab == Some(Tab::History) {
                     OffsetDateTime::parse(timestamp, &Rfc3339)
                         .map(|date| date.unix_timestamp().max(0) as u64)
                         .unwrap_or_default()
@@ -158,16 +178,16 @@ impl Feed {
                 },
                 words,
                 fraction,
-                server_fraction: if tab == Tab::ForYou {
+                server_fraction: if matches!(tab, None | Some(Tab::ForYou)) {
                     server_fraction
                 } else {
                     Some(fraction)
                 },
-                unread: tab == Tab::Inbox
+                unread: tab == Some(Tab::Inbox)
                     && field(entry, &["seen_at"]).is_none()
                     && fraction == 0.0,
                 finished: fraction >= 0.97,
-                saved: tab == Tab::Saved
+                saved: tab == Some(Tab::Saved)
                     || value(&["saved_at", "savedAt"]).is_some()
                     || value(&["is_saved", "isSaved"]).and_then(Value::as_bool) == Some(true),
                 cover_url: value(&["cover_image", "cover_photo_url"])

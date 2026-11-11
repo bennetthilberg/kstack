@@ -1,8 +1,9 @@
 use crate::{
-    app::App,
+    app::{App, Effect},
     content::{self, Article, Block, Image, Span},
     gfx::Bitmap,
     model::{Library, ListItem},
+    search::{self, Batch, Publication, Query, Row},
     store::State,
 };
 use serde::Deserialize;
@@ -120,6 +121,55 @@ pub fn app(state: State, width: usize, height: usize, fixtures: Option<&Path>) -
     let mut app = prepare(state, width, height, fixtures);
     app.resume();
     app
+}
+
+pub fn search(app: &mut App, effect: &Effect) {
+    let Effect::Search(request) = effect else {
+        return;
+    };
+    let available = |id| app.articles.contains_key(&id);
+    let batch = match &request.query {
+        Query::Posts { text, .. } | Query::Library(text) => {
+            search::library_matches(&app.library, &app.state, text, available)
+        }
+        Query::Publications(text) => {
+            let text = text.to_lowercase();
+            let mut seen = std::collections::HashSet::new();
+            let rows = app
+                .library
+                .lists
+                .iter()
+                .flatten()
+                .filter(|item| {
+                    available(item.id)
+                        && item.publication.to_lowercase().contains(&text)
+                        && seen.insert(&item.publication)
+                })
+                .map(|post| {
+                    Row::Publication(Publication {
+                        id: post.id,
+                        name: post.publication.clone(),
+                        author: post.author.clone(),
+                        subdomain: post.publication.to_ascii_lowercase().replace(' ', ""),
+                        logo: None,
+                    })
+                })
+                .collect();
+            Batch { rows, next: None }
+        }
+        Query::Archive { publication, .. } => {
+            let rows = app
+                .library
+                .lists
+                .iter()
+                .flatten()
+                .filter(|post| available(post.id) && post.publication == publication.name)
+                .map(|post| Row::Post(post.clone()))
+                .collect();
+            Batch { rows, next: None }
+        }
+    };
+    app.search.complete(request, Ok(batch));
 }
 
 pub fn prepare(state: State, width: usize, height: usize, fixtures: Option<&Path>) -> App {

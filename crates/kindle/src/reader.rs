@@ -337,6 +337,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 let tab = app.library.tab;
                 let auth = live.as_ref().is_some_and(Live::showing_auth);
                 let was_list = !auth && current_list(&app);
+                let was_search = app.search.active;
                 let effect = if auth {
                     live.as_mut().unwrap().auth_tap(&mut app, start, end)
                 } else {
@@ -357,6 +358,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                         was_list && current_list(&app) && tab == app.library.tab && axis <= -40;
                     let stayed_on_page = page == app.library.page;
                     live.library_gesture(&mut app, forward, stayed_on_page);
+                } else if live.is_none() {
+                    demo::search(&mut app, &effect);
                 }
                 if effect == Effect::Exit {
                     break;
@@ -469,7 +472,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                         report("appearance change", started);
                     }
                 }
-                pending_write = true;
+                pending_write |=
+                    previous.is_some() || current.is_some() || (!was_search && !app.search.active);
             }
             None => {
                 if finger.is_none() && prepare_after.is_some_and(|time| Instant::now() >= time) {
@@ -495,7 +499,10 @@ fn report(action: &str, started: Instant) {
 }
 
 fn current_list(app: &App) -> bool {
-    app.reader.is_none() && app.library.menu.is_none() && !app.library.settings_open
+    app.reader.is_none()
+        && !app.search.active
+        && app.library.menu.is_none()
+        && !app.library.settings_open
 }
 
 fn reader_location(app: &App) -> Option<(u64, usize)> {

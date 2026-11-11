@@ -1,12 +1,16 @@
 use crate::{
     content::Article,
     gfx::{Bitmap, Frame, Theme},
-    model::{Library, ListItem, Menu, Tab},
+    model::{Connection, Library, ListItem, Menu, Tab},
     paginate::Position,
+    search::{self, Request, Row, Scope, Search},
     store::State,
     ui::{
-        Graphics, library,
+        Graphics,
+        keyboard::Key,
+        library,
         reader::{self, Overlay, Reader},
+        search as search_ui,
     },
 };
 use std::{
@@ -32,11 +36,13 @@ pub enum Effect {
     Setting(usize),
     Diagnostics,
     KindleSettings,
+    Search(Request),
 }
 
 enum Layout {
     Library(library::Layout),
     Reader(reader::Layout),
+    Search(search_ui::Layout),
 }
 
 pub struct PreparedPage {
@@ -49,6 +55,7 @@ pub struct PreparedPage {
 
 pub struct App {
     pub library: Library,
+    pub search: Search,
     pub reader: Option<Reader>,
     pub articles: HashMap<u64, Article>,
     pub images: HashMap<String, Bitmap>,
@@ -67,15 +74,17 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library, state: State, width: usize, height: usize) -> Self {
+        let frame = Frame::new(width, height);
         let mut app = Self {
             library,
+            search: Search::new(frame.logical_height()),
             reader: None,
             articles: HashMap::new(),
             images: HashMap::new(),
             thumbnails: None,
             state,
             gfx: Graphics::default(),
-            frame: Frame::new(width, height),
+            frame,
             quantize: true,
             driver_dark: false,
             kindle_quick_settings: false,
@@ -148,6 +157,15 @@ impl App {
                         reader,
                         &self.images,
                     ))
+                } else if self.search.active {
+                    Layout::Search(search_ui::render(
+                        &mut frame,
+                        &mut self.gfx,
+                        &self.search,
+                        &self.library,
+                        self.thumbnails.as_ref(),
+                        &self.images,
+                    ))
                 } else {
                     Layout::Library(library::render_with_images(
                         &mut frame,
@@ -185,6 +203,16 @@ impl App {
                     ))
                 .then_some(*rect)
             }),
+            Layout::Search(layout) => layout.hit_at(x, y).and_then(|(rect, action)| {
+                (!matches!(
+                    action,
+                    search_ui::Action::Key(_)
+                        | search_ui::Action::Edit
+                        | search_ui::Action::Clear
+                        | search_ui::Action::Row(_)
+                ))
+                .then_some(rect)
+            }),
         }
     }
 
@@ -216,15 +244,16 @@ impl App {
                 .iter()
                 .flatten()
                 .any(|item| item.id == id && item.saved)
+                || self
+                    .search
+                    .results()
+                    .rows
+                    .iter()
+                    .filter_map(Row::post)
+                    .any(|item| item.id == id && item.saved)
         });
         reader.liked = state.liked;
-        reader.next_item = self
-            .library
-            .items()
-            .iter()
-            .skip_while(|item| item.id != id)
-            .nth(1)
-            .cloned();
+        reader.next_item = self.next_item(id).cloned();
         reader.wpm = self.state.wpm;
         if let Some(server) = self
             .library
@@ -243,6 +272,14 @@ impl App {
             .iter()
             .flatten()
             .find(|item| item.id == id)
+            .or_else(|| {
+                self.search
+                    .results()
+                    .rows
+                    .iter()
+                    .filter_map(Row::post)
+                    .find(|item| item.id == id)
+            })
             .cloned()
             .unwrap_or_else(|| ListItem {
                 id,
@@ -272,6 +309,24 @@ impl App {
         self.last_page_at = Instant::now();
         self.pinned = None;
         Effect::None
+    }
+
+    fn next_item(&self, id: u64) -> Option<&ListItem> {
+        if self.search.active {
+            return self
+                .search
+                .results()
+                .rows
+                .iter()
+                .filter_map(Row::post)
+                .skip_while(|item| item.id != id)
+                .nth(1);
+        }
+        self.library
+            .items()
+            .iter()
+            .skip_while(|item| item.id != id)
+            .nth(1)
     }
 
     fn record_position(&mut self) {
@@ -318,7 +373,9 @@ impl App {
     }
 
     fn set_saved(&mut self, id: u64, saved: bool) {
-        self.state.posts.entry(id).or_default().saved = Some(saved);
+        let state = self.state.posts.entry(id).or_default();
+        state.saved = Some(saved);
+        self.search.update_post(id, state);
         let item = self
             .library
             .lists
@@ -355,6 +412,11 @@ impl App {
 
     fn close_reader(&mut self) {
         self.record_position();
+        if let Some(reader) = &self.reader
+            && let Some(state) = self.state.posts.get(&reader.article.id)
+        {
+            self.search.update_post(reader.article.id, state);
+        }
         self.reader = None;
         self.state.current = None;
         self.pinned = None;
@@ -372,6 +434,8 @@ impl App {
                 reader.overlay = Overlay::None;
                 self.record_position();
             }
+        } else if self.search.active {
+            self.search.back();
         } else if self.library.menu.is_some() {
             self.library.menu = None;
         } else if self.library.settings_open {
@@ -448,6 +512,20 @@ impl App {
                     .cloned()
                     .map_or(Effect::None, |action| self.reader_action(action))
             }
+            Layout::Search(layout) => {
+                if axis.abs() >= 40 {
+                    return if swipe && start.1 >= search::RESULTS_TOP {
+                        self.turn(axis < 0)
+                    } else {
+                        Effect::None
+                    };
+                }
+                layout
+                    .hit_at(end.0, end.1)
+                    .map_or(Effect::None, |(_, action)| {
+                        self.search_action(action, elapsed)
+                    })
+            }
         }
     }
 
@@ -473,6 +551,13 @@ impl App {
                     return self.open(item.id);
                 }
             }
+            A::Search => self
+                .search
+                .start(if self.library.connection == Connection::Online {
+                    Scope::Posts
+                } else {
+                    Scope::Library
+                }),
             A::MainMenu => self.library.menu = Some(Menu::Main),
             A::Close => return self.back(),
             A::Settings => {
@@ -555,6 +640,56 @@ impl App {
             A::Diagnostics => return Effect::Diagnostics,
         }
         Effect::None
+    }
+
+    fn search_action(&mut self, action: search_ui::Action, elapsed: Duration) -> Effect {
+        use search_ui::Action as A;
+        let request = match action {
+            A::Back => return self.back(),
+            A::Edit => {
+                self.search.edit();
+                None
+            }
+            A::Clear => {
+                self.search.draft.clear();
+                self.search.edit();
+                None
+            }
+            A::Key(Key::Character(c)) => {
+                self.search.type_char(c);
+                None
+            }
+            A::Key(Key::Shift) => {
+                self.search.shift = !self.search.shift;
+                None
+            }
+            A::Key(Key::Symbols) => {
+                self.search.symbols = !self.search.symbols;
+                self.search.shift = false;
+                None
+            }
+            A::Key(Key::Delete) => {
+                self.search.delete(elapsed >= Duration::from_millis(500));
+                None
+            }
+            A::Key(Key::Submit) => self.search.submit(),
+            A::Recent(index) => self.search.use_recent(index),
+            A::Scope(scope) => self.search.show_scope(scope),
+            A::Row(index) => match self.search.visible().get(index) {
+                Some(Row::Post(post)) => {
+                    let id = post.id;
+                    self.search.open_failed = false;
+                    return self.open(id);
+                }
+                Some(Row::Publication(publication)) => {
+                    self.search.show_publication(publication.clone())
+                }
+                None => None,
+            },
+            A::Turn(forward) => return self.turn(forward),
+            A::Retry => self.search.retry(),
+        };
+        request.map_or(Effect::None, Effect::Search)
     }
 
     fn reader_action(&mut self, action: reader::Action) -> Effect {
@@ -667,6 +802,12 @@ impl App {
     }
 
     pub fn turn(&mut self, forward: bool) -> Effect {
+        if self.reader.is_none() && self.search.active && !self.search.editing {
+            return self
+                .search
+                .turn(forward)
+                .map_or(Effect::None, Effect::Search);
+        }
         let Some(reader) = self.reader.as_mut() else {
             return Effect::None;
         };
@@ -679,13 +820,7 @@ impl App {
         }
         if forward && reader.page + 1 == reader.pages.len() {
             let id = reader.article.id;
-            let next = self
-                .library
-                .items()
-                .iter()
-                .skip_while(|item| item.id != id)
-                .nth(1)
-                .map(|item| item.id);
+            let next = self.next_item(id).map(|item| item.id);
             self.close_reader();
             if let Some(id) = next {
                 self.state.posts.entry(id).or_default().position = Position::default();

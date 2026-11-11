@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if effect == Effect::Exit {
             break;
         }
+        demo::search(&mut app, &effect);
         if dirty && touch.is_none() {
             store::write(&path, &app.state)?;
         }
