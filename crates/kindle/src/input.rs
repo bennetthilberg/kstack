@@ -6,15 +6,71 @@ use std::{
 };
 
 const EVIOCGRAB: libc::Ioctl = 0x4004_4590;
+const MT_SLOT: u16 = 0x2f;
 const MT_X: u16 = 0x35;
 const MT_Y: u16 = 0x36;
 const TRACKING_ID: u16 = 0x39;
+const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
 
-#[derive(Clone, Copy, Debug)]
+pub type Point = (usize, usize);
+type Contact = (i32, Point);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
     Down(usize, usize),
     Move(usize, usize),
     Up(usize, usize),
+    Pinch { from: [Point; 2], to: [Point; 2] },
+    Cancel,
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    id: i32,
+    x: i32,
+    y: i32,
+}
+
+#[derive(Default)]
+struct Gesture {
+    previous: [Option<Contact>; 2],
+    multiple: bool,
+}
+
+impl Gesture {
+    fn report(&mut self, current: [Option<Contact>; 2]) -> Option<Touch> {
+        let previous = std::mem::replace(&mut self.previous, current);
+        match (previous, current) {
+            ([_, _], [None, None]) if self.multiple => {
+                self.multiple = false;
+                Some(Touch::Cancel)
+            }
+            ([Some((old_a, a)), Some((old_b, b))], [Some((new_a, c)), Some((new_b, d))])
+                if (old_a, old_b) == (new_a, new_b) && (a, b) != (c, d) =>
+            {
+                Some(Touch::Pinch {
+                    from: [a, b],
+                    to: [c, d],
+                })
+            }
+            (_, [Some((_, a)), Some((_, b))]) if !self.multiple => {
+                self.multiple = true;
+                Some(Touch::Pinch {
+                    from: [a, b],
+                    to: [a, b],
+                })
+            }
+            (_, _) if self.multiple => None,
+            ([None, _], [Some((_, (x, y))), None]) => Some(Touch::Down(x, y)),
+            ([Some((id, old)), _], [Some((new, (x, y))), None]) if id == new && old != (x, y) => {
+                Some(Touch::Move(x, y))
+            }
+            ([Some((id, _)), _], [Some((new, _)), None]) if id != new => Some(Touch::Cancel),
+            ([Some((_, (x, y))), _], [None, None]) => Some(Touch::Up(x, y)),
+            _ => None,
+        }
+    }
 }
 
 fn read_axis(file: &File, code: u16) -> io::Result<([i32; 2], i32)> {
@@ -37,13 +93,12 @@ pub struct Input {
     rotation: u32,
     range_x: [i32; 2],
     range_y: [i32; 2],
-    x: i32,
-    y: i32,
-    slot: i32,
+    slots: Vec<Slot>,
+    slot: usize,
+    gesture: Gesture,
     grabbed: bool,
-    active: bool,
-    reported: bool,
-    last_position: Option<(usize, usize)>,
+    dropped: bool,
+    wait_for_release: bool,
 }
 
 impl Input {
@@ -67,7 +122,11 @@ impl Input {
             else {
                 continue;
             };
-            eprintln!("Touch {name}: {sys_name:?} X {range_x:?}, Y {range_y:?}");
+            let (count, slot) = read_axis(&file, MT_SLOT)
+                .ok()
+                .filter(|([min, max], _)| *min == 0 && *max < 64)
+                .map_or((1, 0), |([_, max], slot)| (max as usize + 1, slot as usize));
+            eprintln!("Touch {name}: {sys_name:?} X {range_x:?}, Y {range_y:?}, {count} slots");
             return Ok(Self {
                 file,
                 width,
@@ -75,13 +134,12 @@ impl Input {
                 rotation,
                 range_x,
                 range_y,
-                x,
-                y,
-                slot: 0,
+                slots: vec![Slot { id: -1, x, y }; count],
+                slot,
+                gesture: Gesture::default(),
                 grabbed: false,
-                active: false,
-                reported: false,
-                last_position: None,
+                dropped: false,
+                wait_for_release: false,
             });
         }
         Err(io::Error::other("No multitouch device was found."))
@@ -100,19 +158,46 @@ impl Input {
         if enabled {
             // Touches made while the Kindle was in control can still be queued.
             while self.next()?.is_some() {}
+            self.sync_slots()?;
         }
-        self.active = false;
-        self.reported = false;
-        self.last_position = None;
+        self.gesture = Gesture::default();
+        self.wait_for_release = self.slots.iter().any(|slot| slot.id >= 0);
         Ok(())
     }
 
-    fn position(&self) -> (usize, usize) {
+    fn sync_slots(&mut self) -> io::Result<()> {
+        if self.slots.len() == 1 {
+            self.slot = 0;
+            self.slots[0].id = -1;
+            return Ok(());
+        }
+        self.slot = read_axis(&self.file, MT_SLOT)?.1 as usize;
+        let mut values = vec![0i32; 1 + self.slots.len()];
+        // EVIOCGMTSLOTS takes an axis code and returns one value per slot.
+        let bytes = values.len() * size_of::<i32>();
+        let request = (0x8000_450a | (bytes as u32) << 16) as libc::Ioctl;
+        for code in [TRACKING_ID, MT_X, MT_Y] {
+            values[0] = i32::from(code);
+            if unsafe { libc::ioctl(self.file.as_raw_fd(), request, values.as_mut_ptr()) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for (slot, &value) in self.slots.iter_mut().zip(&values[1..]) {
+                match code {
+                    TRACKING_ID => slot.id = value,
+                    MT_X => slot.x = value,
+                    _ => slot.y = value,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn position(&self, slot: &Slot) -> Point {
         fn normalize(value: i32, [min, max]: [i32; 2]) -> f64 {
             f64::from(value.clamp(min, max) - min) / f64::from(max - min)
         }
-        let x = normalize(self.x, self.range_x);
-        let y = normalize(self.y, self.range_y);
+        let x = normalize(slot.x, self.range_x);
+        let y = normalize(slot.y, self.range_y);
         let (x, y) = match self.rotation {
             1 => (1.0 - y, x),
             2 => (1.0 - x, 1.0 - y),
@@ -123,6 +208,20 @@ impl Input {
             (x * (self.width - 1) as f64).round() as usize,
             (y * (self.height - 1) as f64).round() as usize,
         )
+    }
+
+    fn report(&mut self) -> Option<Touch> {
+        let mut contacts = self
+            .slots
+            .iter()
+            .filter(|slot| slot.id >= 0)
+            .map(|slot| (slot.id, self.position(slot)));
+        let current = [contacts.next(), contacts.next()];
+        if self.wait_for_release {
+            self.wait_for_release = current[0].is_some();
+            return None;
+        }
+        self.gesture.report(current)
     }
 
     pub fn next(&mut self) -> io::Result<Option<Touch>> {
@@ -140,30 +239,72 @@ impl Input {
             let kind = u16::from_ne_bytes(event[len - 8..len - 6].try_into().unwrap());
             let code = u16::from_ne_bytes(event[len - 6..len - 4].try_into().unwrap());
             let value = i32::from_ne_bytes(event[len - 4..].try_into().unwrap());
-            match (kind, code) {
-                (3, 0x2f) => self.slot = value,
-                (3, TRACKING_ID) if self.slot == 0 => self.active = value >= 0,
-                (3, MT_X) if self.slot == 0 => self.x = value,
-                (3, MT_Y) if self.slot == 0 => self.y = value,
-                (0, 0) if self.reported != self.active => {
-                    self.reported = self.active;
-                    let (x, y) = self.position();
-                    self.last_position = Some((x, y));
-                    return Ok(Some(if self.active {
-                        Touch::Down(x, y)
-                    } else {
-                        Touch::Up(x, y)
-                    }));
+            if self.dropped {
+                if (kind, code) == (0, SYN_REPORT) {
+                    self.sync_slots()?;
+                    self.dropped = false;
+                    self.wait_for_release = self.slots.iter().any(|slot| slot.id >= 0);
                 }
-                (0, 0) if self.active => {
-                    let (x, y) = self.position();
-                    if self.last_position != Some((x, y)) {
-                        self.last_position = Some((x, y));
-                        return Ok(Some(Touch::Move(x, y)));
+                continue;
+            }
+            match (kind, code) {
+                (3, MT_SLOT) => self.slot = value as usize,
+                (3, TRACKING_ID | MT_X | MT_Y) => {
+                    if let Some(slot) = self.slots.get_mut(self.slot) {
+                        match code {
+                            TRACKING_ID => slot.id = value,
+                            MT_X => slot.x = value,
+                            _ => slot.y = value,
+                        }
                     }
+                }
+                (0, SYN_REPORT) => {
+                    if let Some(touch) = self.report() {
+                        return Ok(Some(touch));
+                    }
+                }
+                (0, SYN_DROPPED) => {
+                    self.dropped = true;
+                    self.gesture = Gesture::default();
+                    return Ok(Some(Touch::Cancel));
                 }
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_slot_can_start_a_drag_and_a_pinch_never_ends_in_a_tap() {
+        let mut gesture = Gesture::default();
+        let left = Some((1, (200, 500)));
+        let right = Some((2, (440, 500)));
+        assert_eq!(gesture.report([right, None]), Some(Touch::Down(440, 500)));
+        assert_eq!(
+            gesture.report([left, right]),
+            Some(Touch::Pinch {
+                from: [(200, 500), (440, 500)],
+                to: [(200, 500), (440, 500)]
+            })
+        );
+        assert_eq!(
+            gesture.report([left, Some((2, (540, 500)))]),
+            Some(Touch::Pinch {
+                from: [(200, 500), (440, 500)],
+                to: [(200, 500), (540, 500)]
+            })
+        );
+        assert_eq!(gesture.report([right, None]), None);
+        assert_eq!(gesture.report([None, None]), Some(Touch::Cancel));
+        assert_eq!(gesture.report([left, None]), Some(Touch::Down(200, 500)));
+        assert_eq!(
+            gesture.report([Some((1, (80, 470))), None]),
+            Some(Touch::Move(80, 470))
+        );
+        assert_eq!(gesture.report([None, None]), Some(Touch::Up(80, 470)));
     }
 }

@@ -25,7 +25,7 @@ impl Rect {
         (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
     }
 
-    fn intersection(self, other: Self) -> Self {
+    pub(crate) fn intersection(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
         let right = (self.x + self.w).min(other.x + other.w);
@@ -97,6 +97,12 @@ impl Frame {
 
     pub fn pixels_for(&self, units: i32) -> i32 {
         (units as f32 * self.scale()).round() as i32
+    }
+
+    pub fn logical_point(&self, x: usize, y: usize) -> (i32, i32) {
+        // Map each device pixel back into the rounded edges used by screen_rect.
+        let units = |pixel| (((2 * pixel + 1) * WIDTH as usize - 1) / (2 * self.width)) as i32;
+        (units(x), units(y))
     }
 
     pub fn screen_rect(&self, rect: Rect) -> Rect {

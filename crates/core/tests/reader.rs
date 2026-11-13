@@ -3,7 +3,7 @@ use kstack_core::{
     app::Effect,
     content::{self, Article, Block},
     demo,
-    gfx::{Frame, Rect},
+    gfx::{Bitmap, Frame, Rect, WIDTH},
     paginate::{self, Item, Position, Reading},
     store::{self, State},
     text::Fonts,
@@ -11,6 +11,75 @@ use kstack_core::{
 };
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
+
+#[test]
+fn portrait_photo_uses_its_drawn_bounds_and_closes_only_from_outside() {
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    let article = app.articles.get_mut(&2).unwrap();
+    let cover = article.cover.as_mut().unwrap();
+    (cover.width, cover.height) = (240, 540);
+    app.images.insert(
+        cover.src.clone(),
+        Bitmap {
+            width: 240,
+            height: 540,
+            pixels: vec![119; 240 * 540],
+        },
+    );
+    app.open(2);
+    let reader = app.reader.as_mut().unwrap();
+    reader.page = reader
+        .pages
+        .iter()
+        .position(|page| {
+            page.items
+                .iter()
+                .any(|item| matches!(item, Item::Image { .. }))
+        })
+        .expect("The portrait photo should appear on a page");
+    let reader = app.reader.as_ref().unwrap();
+    let layout = reader::render(&mut app.frame, &mut app.gfx, reader, &app.images);
+    let (bounds, image) = layout
+        .hits
+        .iter()
+        .find(|(_, action)| matches!(action, Action::Image(_)))
+        .unwrap();
+    let y = bounds.y + bounds.h / 2;
+    assert!(bounds.x > reader.settings.margin());
+    assert_ne!(layout.at(bounds.x - 1, y), Some(image));
+    assert_eq!(layout.at(bounds.x, y), Some(image));
+    assert_eq!(layout.at(bounds.x + bounds.w - 1, y), Some(image));
+    assert_ne!(layout.at(bounds.x + bounds.w, y), Some(image));
+    let page = reader.page;
+    app.render();
+    let tap = |app: &mut kstack_core::app::App, point| {
+        app.gesture(point, point, Duration::from_millis(60))
+    };
+    let center = (WIDTH / 2, y);
+    tap(&mut app, center);
+    assert!(app.viewing_photo());
+    app.render();
+    tap(&mut app, center);
+    assert!(app.viewing_photo());
+    app.gesture(center, (80, y), Duration::from_millis(130));
+    assert!(app.viewing_photo());
+    tap(&mut app, (12, y));
+    assert!(!app.viewing_photo());
+    assert_eq!(app.reader.unwrap().page, page);
+}
+
+#[test]
+fn pixel_positions_respect_image_edges_on_the_kindle_and_simulator() {
+    for width in [632, 1264, 1272] {
+        let frame = Frame::new(width, 1696);
+        for x in 0..WIDTH {
+            let start = frame.pixels_for(x) as usize;
+            let end = frame.pixels_for(x + 1) as usize;
+            assert_eq!(frame.logical_point(start, start).0, x);
+            assert_eq!(frame.logical_point(end - 1, end - 1).1, x);
+        }
+    }
+}
 
 #[test]
 fn the_kindle_settings_corner_keeps_the_rest_of_the_top_edge_for_reader_controls() {

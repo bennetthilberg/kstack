@@ -1,12 +1,12 @@
 use crate::{
     framebuffer::{self, Framebuffer, Rect as DeviceRect},
     ink::{self, PowerEvents},
-    input::{Input, Touch},
+    input::{Input, Point, Touch},
     live::Live,
     screen::{ScreenCover, SettingsWindow},
 };
 use kstack_core::{
-    app::{App, Effect, PreparedPage},
+    app::{App, Effect, Feedback, PreparedPage},
     demo,
     gfx::Rect,
     model::Connection,
@@ -24,6 +24,51 @@ use x11rb::protocol::xproto::Window;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DATA: &str = "/mnt/us/kstack/data";
+const PHOTO_REFRESH: Duration = Duration::from_millis(145);
+
+struct Finger {
+    start: (i32, i32),
+    last: (i32, i32),
+    down: Instant,
+    panning: bool,
+}
+
+impl Finger {
+    fn pan_photo(&mut self, app: &mut App, end: (i32, i32)) -> bool {
+        let point = |(x, y): (i32, i32)| (x as f32, y as f32);
+        self.panning |= (end.0 - self.start.0)
+            .abs()
+            .max((end.1 - self.start.1).abs())
+            > 8;
+        if !self.panning {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.last, end);
+        app.transform_photo(point(previous), point(end), 1.0)
+    }
+}
+
+#[derive(Default)]
+struct PhotoUpdates {
+    dirty: bool,
+    drawn_at: Option<Instant>,
+}
+
+impl PhotoUpdates {
+    fn draw(&mut self, app: &mut App, fb: &mut Framebuffer, flush: bool) -> Result<()> {
+        if self.dirty
+            && (flush
+                || self
+                    .drawn_at
+                    .is_none_or(|time| time.elapsed() >= PHOTO_REFRESH))
+        {
+            refresh(app, fb, Refresh::Photo, None, None)?;
+            self.dirty = false;
+            self.drawn_at = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
 
 struct KindleSettings {
     dark_before: Option<bool>,
@@ -153,8 +198,9 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     let mut sleeping = false;
     let mut wake = None;
     let mut kindle_settings: Option<KindleSettings> = None;
-    let mut finger: Option<((i32, i32), Instant)> = None;
+    let mut finger: Option<Finger> = None;
     let mut feedback = None;
+    let mut photo_updates = PhotoUpdates::default();
     let mut page_turns = 0usize;
     let mut pending_write = false;
     let mut last_write = Instant::now();
@@ -177,6 +223,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 sleeping = true;
                 finger = None;
                 feedback = None;
+                photo_updates = PhotoUpdates::default();
                 next_page = None;
                 prepare_after = None;
             } else if event.starts_with("outOfScreenSaver") && sleeping {
@@ -274,7 +321,13 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 let after = reader_location(&app);
                 let opened = after.is_some_and(|(id, _)| before.map(|entry| entry.0) != Some(id));
                 let kind = if opened { Refresh::Full } else { Refresh::Ui };
-                refresh(&mut app, &mut fb, kind, None, Some(live))?;
+                refresh(
+                    &mut app,
+                    &mut fb,
+                    kind,
+                    feedback.take().map(|(rect, _)| rect),
+                    Some(live),
+                )?;
                 prepare_after = Some(Instant::now() + Duration::from_millis(100));
                 if timings && opened {
                     report("open, after worker response", started);
@@ -289,41 +342,126 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             Some(Touch::Down(x, y)) => {
                 let started = Instant::now();
                 let position = logical(&app, x, y);
-                finger = Some((position, started));
+                finger = Some(Finger {
+                    start: position,
+                    last: position,
+                    down: started,
+                    panning: false,
+                });
                 let showing_auth = live.as_mut().is_some_and(|live| {
                     live.touch();
                     live.showing_auth()
                 });
-                if !showing_auth && let Some(rect) = app.feedback_at(position.0, position.1) {
-                    let rect = app.frame.screen_rect(rect);
-                    app.frame.invert_pixels(rect);
-                    fb.draw(
-                        &app.frame.pixels,
-                        device(rect),
-                        if night { 9 } else { 1 },
-                        night,
-                    )?;
-                    app.frame.invert_pixels(rect);
-                    feedback = Some(rect);
+                if !showing_auth && let Some(hit) = app.feedback_at(position.0, position.1) {
+                    let (rect, row) = match hit {
+                        Feedback::Row(rect) => (app.frame.screen_rect(rect), true),
+                        Feedback::Control(rect) => (app.frame.screen_rect(rect), false),
+                    };
+                    if row {
+                        fb.highlight_row(
+                            &app.frame.pixels,
+                            device(rect),
+                            night,
+                            app.state.reading.dark && !night,
+                        )?;
+                    } else {
+                        app.frame.invert_pixels(rect);
+                        fb.draw(
+                            &app.frame.pixels,
+                            device(rect),
+                            if night { 9 } else { 1 },
+                            night,
+                        )?;
+                        app.frame.invert_pixels(rect);
+                    }
+                    feedback = Some((rect, row));
                     if timings {
                         report("press feedback", started);
                     }
                 }
             }
             Some(Touch::Move(x, y)) => {
-                if let Some((start, _)) = finger
-                    && app.scrub(start, logical(&app, x, y).0)
+                let end = logical(&app, x, y);
+                if let Some(touch) = &mut finger {
+                    if app.viewing_photo() && !live.as_ref().is_some_and(Live::showing_auth) {
+                        photo_updates.dirty |= touch.pan_photo(&mut app, end);
+                        photo_updates.draw(&mut app, &mut fb, false)?;
+                    } else if app.scrub(touch.start, end.0) {
+                        next_page = None;
+                        refresh(&mut app, &mut fb, Refresh::Ui, None, live.as_mut())?;
+                    } else if let Some((rect, true)) = feedback
+                        && (end.0 - touch.start.0)
+                            .abs()
+                            .max((end.1 - touch.start.1).abs())
+                            > 8
+                    {
+                        feedback = None;
+                        fb.draw(
+                            &app.frame.pixels,
+                            device(rect),
+                            if night { 9 } else { 257 },
+                            night,
+                        )?;
+                    }
+                }
+            }
+            Some(Touch::Pinch { from, to }) => {
+                finger = None;
+                if let Some((rect, _)) = feedback.take() {
+                    fb.draw(
+                        &app.frame.pixels,
+                        device(rect),
+                        if night { 9 } else { 257 },
+                        night,
+                    )?;
+                }
+                if app.viewing_photo() && !live.as_ref().is_some_and(Live::showing_auth) {
+                    let (old_mid, old_distance) = pinch_geometry(&app, from);
+                    let (mid, distance) = pinch_geometry(&app, to);
+                    if old_distance >= 12.0 && distance >= 12.0 {
+                        photo_updates.dirty |=
+                            app.transform_photo(old_mid, mid, distance / old_distance);
+                        photo_updates.draw(&mut app, &mut fb, false)?;
+                    }
+                } else if let Some(reader) = &mut app.reader
+                    && reader.scrub_preview.take().is_some()
                 {
-                    next_page = None;
                     refresh(&mut app, &mut fb, Refresh::Ui, None, live.as_mut())?;
+                }
+            }
+            Some(Touch::Cancel) => {
+                finger = None;
+                if app.viewing_photo() {
+                    photo_updates.draw(&mut app, &mut fb, true)?;
+                } else if let Some(reader) = &mut app.reader
+                    && reader.scrub_preview.take().is_some()
+                {
+                    refresh(&mut app, &mut fb, Refresh::Ui, None, live.as_mut())?;
+                }
+                if let Some((rect, _)) = feedback.take() {
+                    fb.draw(
+                        &app.frame.pixels,
+                        device(rect),
+                        if night { 9 } else { 257 },
+                        night,
+                    )?;
                 }
             }
             Some(Touch::Up(x, y)) => {
                 let started = Instant::now();
-                let Some((start, down)) = finger.take() else {
+                let Some(mut touch) = finger.take() else {
                     continue;
                 };
+                let start = touch.start;
                 let end = logical(&app, x, y);
+                let photo_before = app.viewing_photo();
+                if photo_before && !live.as_ref().is_some_and(Live::showing_auth) {
+                    photo_updates.dirty |= touch.pan_photo(&mut app, end);
+                    if touch.panning {
+                        photo_updates.draw(&mut app, &mut fb, true)?;
+                        continue;
+                    }
+                }
                 let previous = reader_location(&app);
                 let old_theme = app.state.reading.dark;
                 let changing_appearance = app.reader.as_ref().is_some_and(|reader| {
@@ -341,7 +479,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 let effect = if auth {
                     live.as_mut().unwrap().auth_tap(&mut app, start, end)
                 } else {
-                    app.gesture(start, end, down.elapsed())
+                    app.gesture(start, end, touch.down.elapsed())
                 };
                 if !auth && let Some(live) = live.as_mut() {
                     if timings && matches!(effect, Effect::Open(_)) {
@@ -415,7 +553,12 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     live.reading(&app, previous, current);
                 }
                 let changed_article = previous.map(|(id, _)| id) != current.map(|(id, _)| id);
-                let mut refresh_kind = Refresh::Ui;
+                let photo_after = app.viewing_photo();
+                let mut refresh_kind = if photo_before || photo_after {
+                    Refresh::Photo
+                } else {
+                    Refresh::Ui
+                };
                 let closed_appearance = changing_appearance
                     && app.reader.as_ref().is_some_and(|reader| {
                         matches!(reader.overlay, kstack_core::ui::reader::Overlay::None)
@@ -448,10 +591,11 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     &mut app,
                     &mut fb,
                     refresh_kind,
-                    feedback.take(),
+                    feedback.take().map(|(rect, _)| rect),
                     live.as_mut(),
                     next_page.take(),
                 )?;
+                photo_updates = PhotoUpdates::default();
                 prepare_after = Some(Instant::now() + Duration::from_millis(100));
                 if timings {
                     if changed_article && current.is_some() {
@@ -512,10 +656,14 @@ fn reader_location(app: &App) -> Option<(u64, usize)> {
 }
 
 fn logical(app: &App, x: usize, y: usize) -> (i32, i32) {
-    (
-        (x as f32 / app.frame.scale()).round() as i32,
-        (y as f32 / app.frame.scale()).round() as i32,
-    )
+    app.frame.logical_point(x, y)
+}
+
+fn pinch_geometry(app: &App, [a, b]: [Point; 2]) -> ((f32, f32), f32) {
+    let scale = app.frame.scale();
+    let (ax, ay) = (a.0 as f32 / scale, a.1 as f32 / scale);
+    let (bx, by) = (b.0 as f32 / scale, b.1 as f32 / scale);
+    (((ax + bx) / 2.0, (ay + by) / 2.0), (bx - ax).hypot(by - ay))
 }
 
 fn device(rect: Rect) -> DeviceRect {
@@ -532,6 +680,7 @@ enum Refresh {
     Full,
     Repaint,
     Text,
+    Photo,
     Ui,
 }
 
@@ -559,17 +708,18 @@ fn refresh_prepared(
         live.draw_auth(app);
     }
     let whole_screen = matches!(kind, Refresh::Full | Refresh::Repaint);
-    let text = matches!(kind, Refresh::Text);
+    let single_region = matches!(kind, Refresh::Text | Refresh::Photo);
     let dark = app.state.reading.dark;
     let (wave, mode) = match (&kind, dark, app.driver_dark) {
         (Refresh::Full, true, true) => (8, true),
         (_, true, true) => (9, true),
         (Refresh::Ui, _, _) => (257, false),
+        (Refresh::Photo, _, _) => (2, false),
         (_, true, false) => (3, false),
         (Refresh::Full, false, _) => (2, true),
         (_, false, _) => (4, true),
     };
-    if (whole_screen || text) && std::env::var_os("KSTACK_TIMINGS").is_some() {
+    if (whole_screen || single_region) && std::env::var_os("KSTACK_TIMINGS").is_some() {
         eprintln!("Display update: {kind:?}, waveform {wave}, full={mode}.");
     }
     if whole_screen {
@@ -584,9 +734,8 @@ fn refresh_prepared(
             wave,
             mode,
         )?;
-    } else if text {
-        // One ink update avoids queuing a separate waveform for each
-        // paragraph and footer on the same page turn.
+    } else if single_region {
+        // Submit changed page or photo rows together in one ink update.
         let rows = app.frame.changed_rows(&old);
         let feedback = feedback.map(|r| r.y as usize..(r.y + r.h) as usize);
         let rows = match (rows, feedback) {

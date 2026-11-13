@@ -40,6 +40,8 @@ The For You tab on the signed-in Kindle loaded seven articles in its first batch
 
 In 0.1.5, the library header opens search. The signed-in Kindle paged through Substack post results and the Construction Physics archive. Back from a post kept the same query and result page. With Wi-Fi off, Library search found and opened the same cached post. The update kept the Kindle's original sign-in, lists, and reading position.
 
+In 0.1.6, only the drawn picture opens the photo viewer. A two-finger pinch zooms in, a drag pans, and a tap outside brings back the reading page. The footer text is slightly larger with more room above the progress bar. Pressing a library row changes it by one gray level, and the tint clears when a swipe starts. The Kindle checks used a sample article and left the live reading state and sign-in intact.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

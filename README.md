@@ -44,6 +44,8 @@ If the Kindle can receive an email code, use `Use email instead`. If the laptop 
 
 Tap a post to open it. Tap the left quarter of a reading page to go back. Tap the rest of the page to go forward. Tap the top edge to open the reader controls. Tap `Aa` to change text, layout, brightness, or warmth.
 
+Tap a picture to open it. Pinch to zoom and drag to see a different part. Use **2×** for a quick zoom or **Fit** to see the whole picture. Tap outside the picture or use the back arrow to return to the same page.
+
 Tap the upper-right corner of a reading page to open Kindle Quick Settings. You can also find it in the reader's three-dot menu. The article stays visible beneath the panel. Close the panel to return to the page.
 
 Swipe left or up to go forward. Swipe right or down to go back. Long-press a library row to open its menu. To exit, use `Exit kstack` in the three-dot menu.

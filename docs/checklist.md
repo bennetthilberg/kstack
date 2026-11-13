@@ -24,6 +24,7 @@ Run `cargo run -p sim --bin kstack-sim` on the Mac if you want to try the librar
 
 - [ ] Open Inbox, Saved, and History. Are the row titles, progress bars, and dates easy to read?
 - [ ] Swipe in the Inbox to turn a page. Does each page show whole rows?
+- [x] Checked that a dark-mode row press uses one shade of gray and clears as the finger starts moving.
 - [ ] Long-press an Inbox row. Is the menu easy to read without hiding more of the list than needed?
 
 ## Search
@@ -47,6 +48,8 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 - [x] Opened Kindle Quick Settings from the reader menu. The stock Dark Mode switch updated kstack, and All Settings stayed open until we returned.
 - [x] Turned six pages in dark mode on the Kindle. The display driver accepted the dark waveform for every turn.
 - [x] Opened and closed an image on the Kindle. The page matched afterward.
+- [x] Tapped beside an inline picture and turned the page. Tapped inside the picture to open it, then pinched, panned, and used Fit with test touch events on the Kindle.
+- [ ] Pinch into a real photo or chart. Check how the panel feels as you drag across the image and swipe through the library.
 - [x] Changed font size in `Aa` on the Kindle. The simulator also checks that the same reading position survives reflow.
 - [x] Tapped beside a footnote number on the Kindle. The note opened, and closing it restored the same page.
 - [ ] Try footnotes in a post you read. Are the numbers easy to tap?

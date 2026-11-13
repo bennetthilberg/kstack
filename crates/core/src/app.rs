@@ -1,6 +1,6 @@
 use crate::{
     content::Article,
-    gfx::{Bitmap, Frame, Theme},
+    gfx::{Bitmap, Frame, Rect, Theme},
     model::{Connection, Library, ListItem, Menu, Tab},
     paginate::Position,
     search::{self, Request, Row, Scope, Search},
@@ -43,6 +43,12 @@ enum Layout {
     Library(library::Layout),
     Reader(reader::Layout),
     Search(search_ui::Layout),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Row(Rect),
+    Control(Rect),
 }
 
 pub struct PreparedPage {
@@ -190,18 +196,30 @@ impl App {
         std::mem::replace(&mut self.frame, frame)
     }
 
-    pub fn feedback_at(&self, x: i32, y: i32) -> Option<crate::gfx::Rect> {
+    pub fn feedback_at(&self, x: i32, y: i32) -> Option<Feedback> {
         match &self.layout {
             Layout::Library(layout) => layout.hits.iter().rev().find_map(|(rect, action)| {
-                (rect.contains(x, y) && !matches!(action, library::Action::Close)).then_some(*rect)
+                if !rect.contains(x, y) {
+                    return None;
+                }
+                match action {
+                    library::Action::Close => None,
+                    library::Action::Post(_) | library::Action::Continue => {
+                        Some(Feedback::Row(*rect))
+                    }
+                    _ => Some(Feedback::Control(*rect)),
+                }
             }),
             Layout::Reader(layout) => layout.hit_at(x, y).and_then(|(rect, action)| {
                 (rect.h <= 72
                     && !matches!(
                         action,
-                        reader::Action::Scrub | reader::Action::KindleSettings
+                        reader::Action::Scrub
+                            | reader::Action::KindleSettings
+                            | reader::Action::Image(_)
+                            | reader::Action::Ignore
                     ))
-                .then_some(*rect)
+                .then_some(Feedback::Control(*rect))
             }),
             Layout::Search(layout) => layout.hit_at(x, y).and_then(|(rect, action)| {
                 (!matches!(
@@ -211,7 +229,7 @@ impl App {
                         | search_ui::Action::Clear
                         | search_ui::Action::Row(_)
                 ))
-                .then_some(rect)
+                .then_some(Feedback::Control(rect))
             }),
         }
     }
@@ -425,14 +443,16 @@ impl App {
 
     pub fn back(&mut self) -> Effect {
         if let Some(reader) = self.reader.as_mut() {
-            if matches!(reader.overlay, Overlay::None) {
-                return self.leave_reader();
-            } else {
-                if let Some(position) = self.pinned.take() {
-                    reader.reflow(&mut self.gfx, self.frame.logical_height(), position);
+            match reader.overlay {
+                Overlay::None => return self.leave_reader(),
+                Overlay::Photo(_) => reader.overlay = Overlay::None,
+                _ => {
+                    if let Some(position) = self.pinned.take() {
+                        reader.reflow(&mut self.gfx, self.frame.logical_height(), position);
+                    }
+                    reader.overlay = Overlay::None;
+                    self.record_position();
                 }
-                reader.overlay = Overlay::None;
-                self.record_position();
             }
         } else if self.search.active {
             self.search.back();
@@ -457,6 +477,25 @@ impl App {
             }
         }
         false
+    }
+
+    pub fn viewing_photo(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|reader| matches!(reader.overlay, Overlay::Photo(_)))
+    }
+
+    pub fn transform_photo(&mut self, from: (f32, f32), to: (f32, f32), scale: f32) -> bool {
+        let view = reader::Photo::viewport(self.frame.logical_height());
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let Overlay::Photo(photo) = &mut reader.overlay else {
+            return false;
+        };
+        self.images
+            .get(&photo.image.src)
+            .is_some_and(|bitmap| photo.transform(view, bitmap, from, to, scale))
     }
 
     pub fn gesture(&mut self, start: (i32, i32), end: (i32, i32), elapsed: Duration) -> Effect {
@@ -484,6 +523,11 @@ impl App {
                     .map_or(Effect::None, |action| self.library_action(action, elapsed))
             }
             Layout::Reader(layout) => {
+                if self.viewing_photo() && axis.abs() > 8 {
+                    let point = |(x, y): (i32, i32)| (x as f32, y as f32);
+                    self.transform_photo(point(start), point(end), 1.0);
+                    return Effect::None;
+                }
                 if layout.at(start.0, start.1) == Some(&reader::Action::Scrub) {
                     if let Some(reader) = self.reader.as_mut() {
                         reader.page = reader::scrub_page(end.0, reader.pages.len());
@@ -509,6 +553,13 @@ impl App {
                 }
                 layout
                     .at(end.0, end.1)
+                    .filter(|action| {
+                        if matches!(action, reader::Action::Image(_)) || self.viewing_photo() {
+                            axis.abs() <= 8 && layout.at(start.0, start.1) == Some(*action)
+                        } else {
+                            true
+                        }
+                    })
                     .cloned()
                     .map_or(Effect::None, |action| self.reader_action(action))
             }
@@ -747,7 +798,16 @@ impl App {
                     }))
                     .find(|image| image.src == src);
                 if let Some(image) = image {
-                    reader.overlay = Overlay::Photo(image.clone());
+                    reader.overlay = Overlay::Photo(reader::Photo::new(image.clone()));
+                }
+            }
+            A::PhotoZoom => {
+                if let Overlay::Photo(photo) = &mut reader.overlay {
+                    if photo.zoomed() {
+                        photo.fit();
+                    } else {
+                        photo.zoom_in();
+                    }
                 }
             }
             A::Save => {
@@ -763,7 +823,7 @@ impl App {
             }
             A::Download => return Effect::Download(reader.article.id),
             A::Comments => return Effect::Comments(reader.article.id),
-            A::Scrub => {}
+            A::Scrub | A::Ignore => {}
             A::ServerJump => {
                 reader.jump_to_server();
                 self.record_position();
@@ -802,6 +862,9 @@ impl App {
     }
 
     pub fn turn(&mut self, forward: bool) -> Effect {
+        if self.viewing_photo() {
+            return Effect::None;
+        }
         if self.reader.is_none() && self.search.active && !self.search.editing {
             return self
                 .search

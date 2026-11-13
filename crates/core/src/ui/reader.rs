@@ -1,6 +1,7 @@
-use super::{Graphics, components::Painter};
+pub use super::photo::Photo;
+use super::{Graphics, components::Painter, photo};
 use crate::{
-    content::{Article, Block, Image},
+    content::{Article, Block},
     gfx::{BG, Bitmap, FILL, Frame, INK, LINE, Rect, SECONDARY, WIDTH},
     paginate::{self, Item, Line, Page, Position, Reading, SIZES},
     text::Style,
@@ -30,7 +31,7 @@ pub enum Overlay {
         page: usize,
     },
     Link(String),
-    Photo(Image),
+    Photo(Photo),
     Menu,
 }
 
@@ -60,6 +61,8 @@ pub enum Action {
     Link(String),
     External(String),
     Image(String),
+    PhotoZoom,
+    Ignore,
     Menu,
     Save,
     Like,
@@ -288,6 +291,9 @@ pub(crate) fn render_page(
     let margin = reader.settings.margin();
     let width = WIDTH - 2 * margin;
     let height = painter.frame.logical_height();
+    if let Overlay::Photo(photo) = &reader.overlay {
+        return photo_view(&mut painter, photo, images, height);
+    }
     layout.add(Rect::new(0, 0, WIDTH, height * 15 / 100), Action::Bars);
     layout.add(
         Rect::new(0, height * 15 / 100, WIDTH / 4, height),
@@ -316,8 +322,13 @@ pub(crate) fn render_page(
             }
             Item::Image { y, height, image } => {
                 let rect = Rect::new(margin, *y, width, *height);
-                draw_image(&mut painter, rect, image, images);
-                layout.add(rect, Action::Image(image.src.clone()));
+                if let Some(bitmap) = images.get(&image.src) {
+                    let dest = photo::fitted(rect, bitmap);
+                    photo::draw(painter.frame, dest, bitmap, image.math);
+                    layout.add(dest, Action::Image(image.src.clone()));
+                } else {
+                    painter.frame.outline(rect, 0, 1, LINE, BG);
+                }
             }
             Item::Rule { y, dots } => {
                 if *dots {
@@ -440,20 +451,12 @@ pub(crate) fn render_page(
         layout.add(rect, Action::ServerJump);
     }
     match &reader.overlay {
-        Overlay::None => {}
+        Overlay::None | Overlay::Photo(_) => {}
         Overlay::Bars { origin } => bars(&mut painter, &mut layout, reader, *origin),
         Overlay::Appearance(tab) => appearance(&mut painter, &mut layout, reader, *tab),
         Overlay::Fonts(page) => font_list(&mut painter, &mut layout, *page),
         Overlay::Footnote { id, page } => footnote(&mut painter, &mut layout, reader, *id, *page),
         Overlay::Link(url) => link(&mut painter, &mut layout, url),
-        Overlay::Photo(image) => {
-            let rect = Rect::new(0, 0, WIDTH, height);
-            painter.frame.occlude_photos(rect);
-            painter.frame.rect(rect, BG);
-            draw_image(&mut painter, rect, image, images);
-            layout.hits.clear();
-            layout.add(rect, Action::Close);
-        }
         Overlay::Menu => {
             let mut actions = vec![
                 (
@@ -488,7 +491,7 @@ pub(crate) fn footer_text(p: &mut Painter<'_>, reader: &Reader) {
         return;
     }
     let margin = reader.settings.margin();
-    let y = p.frame.logical_height() - 16;
+    let y = p.frame.logical_height() - 18;
     if reader.settings.footer == 0 {
         let text = if reader.progress() >= 1.0 {
             if matches!(reader.article.blocks.last(), Some(Block::Paywall)) {
@@ -500,13 +503,13 @@ pub(crate) fn footer_text(p: &mut Painter<'_>, reader: &Reader) {
         } else {
             format!("{} min left", reader.minutes_left())
         };
-        p.label(margin, y, &text, 11, 400, SECONDARY);
+        p.label(margin, y, &text, 12, 400, SECONDARY);
     }
     p.right(
         WIDTH - margin,
         y,
         &format!("{} of {}", reader.page + 1, reader.pages.len()),
-        11,
+        12,
         400,
         SECONDARY,
     );
@@ -562,26 +565,34 @@ fn draw_line(
     }
 }
 
-fn draw_image(p: &mut Painter<'_>, rect: Rect, image: &Image, images: &HashMap<String, Bitmap>) {
-    if let Some(bitmap) = images.get(&image.src) {
-        let scale = (rect.w as f32 / bitmap.width as f32).min(rect.h as f32 / bitmap.height as f32);
-        let (w, h) = (
-            (bitmap.width as f32 * scale).round() as i32,
-            (bitmap.height as f32 * scale).round() as i32,
-        );
-        let dest = Rect::new(rect.x + (rect.w - w) / 2, rect.y + (rect.h - h) / 2, w, h);
-        p.frame.bitmap(
-            dest,
-            bitmap,
-            Rect::new(0, 0, bitmap.width as i32, bitmap.height as i32),
-            None,
-        );
-        if image.math {
-            p.frame.occlude_photos(dest);
-        }
-    } else {
-        p.frame.outline(rect, 0, 1, LINE, BG);
-    }
+fn photo_view(
+    p: &mut Painter<'_>,
+    photo: &Photo,
+    images: &HashMap<String, Bitmap>,
+    height: i32,
+) -> Layout {
+    let mut layout = Layout::default();
+    let view = Photo::viewport(height);
+    layout.add(Rect::new(0, 0, WIDTH, height), Action::Close);
+    p.icon(21, 13, "back", 26, INK);
+    let zoom = Rect::new(WIDTH - 80, 0, 72, view.y);
+    p.center(
+        zoom,
+        if photo.zoomed() { "Fit" } else { "2×" },
+        16,
+        600,
+        INK,
+    );
+    layout.add(zoom, Action::PhotoZoom);
+    let Some(bitmap) = images.get(&photo.image.src) else {
+        return layout;
+    };
+    let dest = photo.bounds(view, bitmap);
+    p.frame.set_clip(Some(view));
+    photo::draw(p.frame, dest, bitmap, photo.image.math);
+    p.frame.set_clip(None);
+    layout.add(dest.intersection(view), Action::Ignore);
+    layout
 }
 
 fn bars(p: &mut Painter<'_>, layout: &mut Layout, reader: &Reader, origin: usize) {

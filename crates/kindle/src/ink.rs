@@ -572,6 +572,16 @@ fn run_screen(state: &Path, mode: &str) -> Result<()> {
                 }
                 frame = present(&mut fb, &screen, &layout, &art, previous != screen.page)?;
             }
+            Some(Touch::Pinch { .. } | Touch::Cancel) => {
+                if let Some(index) = pressed.take() {
+                    fb.draw(
+                        &frame.pixels,
+                        layout.buttons[index],
+                        if night { 9 } else { 1 },
+                        night,
+                    )?;
+                }
+            }
             Some(Touch::Move(_, _)) => {}
             None => thread::sleep(Duration::from_millis(5)),
         }

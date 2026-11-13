@@ -261,6 +261,28 @@ impl Framebuffer {
     }
 
     pub fn draw(&mut self, frame: &[u8], rect: Rect, waveform: u32, full: bool) -> io::Result<()> {
+        self.update(frame, rect, waveform, full, None)
+    }
+
+    pub fn highlight_row(
+        &mut self,
+        frame: &[u8],
+        rect: Rect,
+        night: bool,
+        software_dark: bool,
+    ) -> io::Result<()> {
+        let tint = if software_dark { 255 } else { 0 };
+        self.update(frame, rect, if night { 9 } else { 257 }, night, Some(tint))
+    }
+
+    fn update(
+        &mut self,
+        frame: &[u8],
+        rect: Rect,
+        waveform: u32,
+        full: bool,
+        tint: Option<u16>,
+    ) -> io::Result<()> {
         assert_eq!(frame.len(), self.width * self.height);
         // The mapping lives for as long as this struct. The program owns the
         // writes while its launcher holds the screen.
@@ -274,6 +296,15 @@ impl Framebuffer {
             let src = row * self.width + x;
             let dst = self.offset + row * self.stride + x;
             buffer[dst..dst + width].copy_from_slice(&frame[src..src + width]);
+            if let Some(tint) = tint
+                && (rect.y..rect.y + rect.h).contains(&row)
+            {
+                let left = dst + rect.x - x;
+                let end = left + rect.w.min(right - rect.x);
+                for pixel in &mut buffer[left..end] {
+                    *pixel = ((u16::from(*pixel) * 14 + tint + 7) / 15) as u8;
+                }
+            }
         }
         self.marker = self.marker.wrapping_add(1).max(1);
         let mut update = Update {
