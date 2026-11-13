@@ -3,6 +3,7 @@ use crate::{
     ink::{self, PowerEvents},
     input::{Input, Point, Touch},
     live::Live,
+    photo_detail::PhotoDetail,
     screen::{ScreenCover, SettingsWindow},
 };
 use kstack_core::{
@@ -182,6 +183,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
         app.resume();
         None
     };
+    let mut photo_detail = online.then(PhotoDetail::start);
     app.quantize = false;
     eprintln!("Loaded {faces} device font faces.");
     let mut input = Input::open(fb.width, fb.height, fb.rotation)?;
@@ -337,6 +339,13 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                 }
                 pending_write = true;
             }
+        }
+        if !live.as_ref().is_some_and(Live::showing_auth)
+            && let Some(detail) = &mut photo_detail
+            && detail.update(&mut app)
+        {
+            photo_updates.dirty = true;
+            photo_updates.draw(&mut app, &mut fb, true)?;
         }
         match input.next()? {
             Some(Touch::Down(x, y)) => {
@@ -610,6 +619,8 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                             },
                             started,
                         );
+                    } else if !photo_before && photo_after {
+                        report("open photo", started);
                     } else if page != app.library.page && current.is_none() {
                         report("list page turn", started);
                     } else if changing_appearance {

@@ -584,12 +584,13 @@ fn photo_view(
         INK,
     );
     layout.add(zoom, Action::PhotoZoom);
-    let Some(bitmap) = images.get(&photo.image.src) else {
+    let Some(preview) = images.get(&photo.image.src) else {
         return layout;
     };
-    let dest = photo.bounds(view, bitmap);
+    // The larger bitmap supplies pixels. The preview still defines the view's geometry.
+    let dest = photo.bounds(view, preview);
     p.frame.set_clip(Some(view));
-    photo::draw(p.frame, dest, bitmap, photo.image.math);
+    photo::draw(p.frame, dest, photo.bitmap(preview), photo.image.math);
     p.frame.set_clip(None);
     layout.add(dest.intersection(view), Action::Ignore);
     layout

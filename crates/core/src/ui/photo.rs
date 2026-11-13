@@ -2,6 +2,7 @@ use crate::{
     content::Image,
     gfx::{Bitmap, Frame, Rect, WIDTH},
 };
+use std::sync::Arc;
 
 const TOOLBAR_HEIGHT: i32 = 52;
 const MAX_ZOOM: f32 = 4.0;
@@ -11,6 +12,7 @@ pub struct Photo {
     pub image: Image,
     zoom: f32,
     offset: (f32, f32),
+    detail: Option<Arc<Bitmap>>,
 }
 
 impl Photo {
@@ -19,6 +21,7 @@ impl Photo {
             image,
             zoom: 1.0,
             offset: (0.0, 0.0),
+            detail: None,
         }
     }
 
@@ -28,6 +31,27 @@ impl Photo {
 
     pub fn zoomed(&self) -> bool {
         self.zoom > 1.0
+    }
+
+    pub fn needs_detail(&self, frame: &Frame, preview: &Bitmap) -> bool {
+        if !self.zoomed() || self.detail.is_some() || self.image.math {
+            return false;
+        }
+        let view = Self::viewport(frame.logical_height());
+        let size = frame.screen_rect(self.bounds(view, preview));
+        size.w as usize > preview.width || size.h as usize > preview.height
+    }
+
+    pub fn set_detail(&mut self, bitmap: Arc<Bitmap>) {
+        self.detail = Some(bitmap);
+    }
+
+    pub fn bitmap<'a>(&'a self, preview: &'a Bitmap) -> &'a Bitmap {
+        if self.zoomed() {
+            self.detail.as_deref().unwrap_or(preview)
+        } else {
+            preview
+        }
     }
 
     pub fn fit(&mut self) {
@@ -139,5 +163,39 @@ mod tests {
         assert!(!photo.transform(view, &bitmap, at, (3000.0, -3000.0), 1.0));
         assert!(photo.transform(view, &bitmap, at, at, 0.1));
         assert_eq!(photo.bounds(view, &bitmap), original);
+    }
+
+    #[test]
+    fn a_detail_image_changes_the_samples_without_changing_the_crop() {
+        let frame = Frame::new(1272, 1696);
+        let view = Photo::viewport(frame.logical_height());
+        let preview = Bitmap {
+            width: 1024,
+            height: 1399,
+            pixels: Vec::new(),
+        };
+        let detail = Arc::new(Bitmap {
+            width: 2200,
+            height: 2998,
+            pixels: Vec::new(),
+        });
+        let mut photo = Photo::new(Image {
+            src: String::new(),
+            width: 2200,
+            height: 2998,
+            caption: Vec::new(),
+            math: false,
+        });
+        assert!(!photo.needs_detail(&frame, &preview));
+        photo.zoom_in();
+        assert!(photo.needs_detail(&frame, &preview));
+        photo.transform(view, &preview, (300.0, 500.0), (350.0, 560.0), 1.0);
+        let before = photo.bounds(view, &preview);
+        photo.set_detail(detail.clone());
+        assert_eq!(photo.bounds(view, &preview), before);
+        assert!(!photo.needs_detail(&frame, &preview));
+        assert!(std::ptr::eq(photo.bitmap(&preview), detail.as_ref()));
+        photo.fit();
+        assert!(std::ptr::eq(photo.bitmap(&preview), &preview));
     }
 }

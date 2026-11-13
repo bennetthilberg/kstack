@@ -42,6 +42,8 @@ In 0.1.5, the library header opens search. The signed-in Kindle paged through Su
 
 In 0.1.6, only the drawn picture opens the photo viewer. A two-finger pinch zooms in, a drag pans, and a tap outside brings back the reading page. The footer text is slightly larger with more room above the progress bar. Pressing a library row changes it by one gray level, and the tint clears when a swipe starts. The Kindle checks used a sample article and left the live reading state and sign-in intact.
 
+In 0.1.7, the viewer uses the on-page image when it opens and fetches a larger copy in the background when zoom needs more pixels. The larger copy stays in a separate cache. On the Kindle, opening a cached chart submitted the first frame in about 120 ms. The chart sharpened in place once the 2,200 × 2,998 copy arrived.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

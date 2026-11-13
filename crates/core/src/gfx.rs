@@ -48,6 +48,15 @@ pub struct Bitmap {
     pub pixels: Vec<u8>,
 }
 
+impl std::fmt::Debug for Bitmap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bitmap")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Bitmap {
     pub fn png(data: &[u8]) -> Result<Self, png::DecodingError> {
         let mut reader = png::Decoder::new(io::Cursor::new(data)).read_info()?;
@@ -268,13 +277,7 @@ impl Frame {
     }
 
     pub fn save_png(&self, path: &Path) -> Result<(), png::EncodingError> {
-        let file = io::BufWriter::new(std::fs::File::create(path)?);
-        let mut encoder = png::Encoder::new(file, self.width as u32, self.height as u32);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&self.pixels)?;
-        writer.finish()
+        save_bitmap_png(path, self.width, self.height, &self.pixels)
     }
 
     pub fn changed_regions(&self, last: &Self) -> Vec<Rect> {
@@ -331,6 +334,27 @@ impl Frame {
         let bottom = rows.rfind(|(_, (a, b))| a != b).map_or(top, |(y, _)| y) + 1;
         Some(top..bottom)
     }
+}
+
+impl Bitmap {
+    pub fn save_png(&self, path: &Path) -> Result<(), png::EncodingError> {
+        save_bitmap_png(path, self.width, self.height, &self.pixels)
+    }
+}
+
+fn save_bitmap_png(
+    path: &Path,
+    width: usize,
+    height: usize,
+    pixels: &[u8],
+) -> Result<(), png::EncodingError> {
+    let file = io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()
 }
 
 fn blend(background: u8, foreground: u8, coverage: u8) -> u8 {

@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "kstack-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ego-tree",
  "hyphenation",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "kstack-kindle"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cookie_store",
  "fontdue",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "sim"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "kstack-core",
  "minifb",

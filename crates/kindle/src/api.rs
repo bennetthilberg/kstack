@@ -107,6 +107,10 @@ impl Client {
         Self::with_limits(Duration::from_secs(8), &[0])
     }
 
+    pub fn for_detail() -> Self {
+        Self::with_limits(Duration::from_secs(12), &[0])
+    }
+
     fn with_limits(timeout: Duration, retry_delays: &'static [u64]) -> Self {
         let tls = ureq::tls::TlsConfig::builder()
             .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))

@@ -13,7 +13,10 @@ use kstack_core::{
         components::Painter,
     },
 };
-use kstack_kindle::api::Client;
+use kstack_kindle::{
+    api::Client,
+    picture::{self, Size},
+};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::{
     collections::{HashSet, VecDeque},
@@ -350,7 +353,7 @@ impl Live {
                             && self.pending_downloads.is_empty()
                             && self.pending_opens.is_empty() =>
                     {
-                        for dir in ["posts", "img"] {
+                        for dir in ["posts", "img", "detail"] {
                             let _ = std::fs::remove_dir_all(Path::new(BASE).join("data").join(dir));
                         }
                         app.images.clear();
@@ -1246,7 +1249,7 @@ fn cache_worker(requests: Receiver<OpenRequest>, jobs: Sender<Job>, done: Sender
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => {
                 if let Some((url, online)) = photos.pop_front() {
-                    if let Some(image) = cached_picture(&picture_path(&url, false)) {
+                    if let Some(image) = picture::cached(&picture_path(&url, "img")) {
                         if done.send(Done::Image(url, image)).is_err() {
                             break;
                         }
@@ -1558,19 +1561,38 @@ fn fetch_background(
     task: Background,
 ) -> bool {
     match task {
-        Background::Thumbnail(url) => picture(client, &url, true).is_none_or(|image| {
+        Background::Thumbnail(url) => picture::fetch(
+            client,
+            &url,
+            &picture_path(&url, "thumb"),
+            Size::Thumbnail,
+            true,
+        )
+        .is_none_or(|image| {
             done.send(Done::Image(format!("thumb:{url}"), image))
                 .is_ok()
         }),
-        Background::Photo(url) => picture(client, &url, false)
-            .is_none_or(|image| done.send(Done::Image(url, image)).is_ok()),
+        Background::Photo(url) => picture::fetch(
+            client,
+            &url,
+            &picture_path(&url, "img"),
+            Size::Preview,
+            true,
+        )
+        .is_none_or(|image| done.send(Done::Image(url, image)).is_ok()),
         Background::DownloadPhotos {
             id,
             mut urls,
             mut complete,
         } => {
             if let Some(url) = urls.pop_front() {
-                if let Some(image) = picture(client, &url, false) {
+                if let Some(image) = picture::fetch(
+                    client,
+                    &url,
+                    &picture_path(&url, "img"),
+                    Size::Preview,
+                    true,
+                ) {
                     if done.send(Done::Image(url, image)).is_err() {
                         return false;
                     }
@@ -1725,7 +1747,7 @@ fn draw_panel(frame: &mut Frame, gfx: &mut kstack_core::ui::Graphics, panel: &Pa
         Panel::Storage => {
             let mut bytes = 0u64;
             let mut posts = 0;
-            for folder in ["posts", "img"] {
+            for folder in ["posts", "img", "detail"] {
                 for entry in std::fs::read_dir(Path::new(BASE).join("data").join(folder))
                     .into_iter()
                     .flatten()
@@ -1846,7 +1868,7 @@ fn prune_images() {
     use std::time::SystemTime;
     let mut total = 0u64;
     let mut candidates = Vec::new();
-    for folder in ["img", "thumb"] {
+    for folder in ["img", "thumb", "detail"] {
         let folder = Path::new(BASE).join("data").join(folder);
         for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let Ok(info) = file.metadata() else {
@@ -1872,94 +1894,12 @@ fn prune_images() {
     }
 }
 
-fn picture_path(src: &str, thumb: bool) -> PathBuf {
+pub(crate) fn picture_path(src: &str, folder: &str) -> PathBuf {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     src.hash(&mut hash);
-    let folder = Path::new(BASE).join(if thumb { "data/thumb" } else { "data/img" });
+    let folder = Path::new(BASE).join("data").join(folder);
     folder.join(format!("{:016x}.png", hash.finish()))
-}
-
-fn cached_picture(path: &Path) -> Option<Bitmap> {
-    let bitmap = Bitmap::png(&std::fs::read(path).ok()?).ok()?;
-    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
-        let _ = file.set_modified(std::time::SystemTime::now());
-    }
-    Some(bitmap)
-}
-
-fn picture(client: &mut Client, src: &str, thumb: bool) -> Option<Bitmap> {
-    let path = picture_path(src, thumb);
-    if let Some(bitmap) = cached_picture(&path) {
-        return Some(bitmap);
-    }
-    let url = if src.starts_with("https://substack-post-media.s3.amazonaws.com/") {
-        let transform = if thumb {
-            "w_184,h_184,c_fill,f_jpg,q_60"
-        } else {
-            "w_1056,c_limit,f_jpg,q_60"
-        };
-        format!(
-            "https://substackcdn.com/image/fetch/{transform}/{}",
-            utf8_percent_encode(src, NON_ALPHANUMERIC)
-        )
-    } else {
-        src.into()
-    };
-    let data = client.image(&url).ok()?;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4500);
-    limits.max_image_height = Some(4500);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let decoded = if thumb {
-        decoded.resize_to_fill(184, 184, image::imageops::FilterType::Triangle)
-    } else {
-        decoded.thumbnail(1056, 1400)
-    }
-    .into_luma8();
-    let (width, height) = decoded.dimensions();
-    let mut grey: Vec<f32> = decoded.into_raw().into_iter().map(f32::from).collect();
-    let width = width as usize;
-    let height = height as usize;
-    let mut pixels = vec![0; width * height];
-    for y in 0..height {
-        for x in 0..width {
-            let index = y * width + x;
-            let color = (grey[index] / 17.0).round().clamp(0.0, 15.0) as u8 * 17;
-            pixels[index] = color;
-            let error = (grey[index] - f32::from(color)) / 16.0;
-            if x + 1 < width {
-                grey[index + 1] += 7.0 * error;
-            }
-            if y + 1 < height {
-                if x > 0 {
-                    grey[index + width - 1] += 3.0 * error;
-                }
-                grey[index + width] += 5.0 * error;
-                if x + 1 < width {
-                    grey[index + width + 1] += error;
-                }
-            }
-        }
-    }
-    let mut frame = Frame::new(width, height);
-    frame.pixels = pixels;
-    if std::fs::create_dir_all(path.parent()?).is_ok() {
-        let temp = path.with_extension("tmp.png");
-        if frame.save_png(&temp).is_ok() {
-            let _ = std::fs::rename(temp, path);
-        }
-    }
-    Some(Bitmap {
-        width,
-        height,
-        pixels: frame.pixels,
-    })
 }
 
 struct Handoff {

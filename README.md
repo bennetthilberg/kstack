@@ -46,11 +46,15 @@ Tap a post to open it. Tap the left quarter of a reading page to go back. Tap th
 
 Tap a picture to open it. Pinch to zoom and drag to see a different part. Use **2×** for a quick zoom or **Fit** to see the whole picture. Tap outside the picture or use the back arrow to return to the same page.
 
+When you zoom, kstack can load a sharper copy in the background. It uses the copy it has while the sharper one loads. Once cached, the sharper copy is available offline.
+
 Tap the upper-right corner of a reading page to open Kindle Quick Settings. You can also find it in the reader's three-dot menu. The article stays visible beneath the panel. Close the panel to return to the page.
 
 Swipe left or up to go forward. Swipe right or down to go back. Long-press a library row to open its menu. To exit, use `Exit kstack` in the three-dot menu.
 
 Dark page turns use the Kindle driver's dark refresh. The full refresh interval in Settings applies to light mode.
+
+To turn on dark mode, tap near the top center of an article and open **Aa**. Under **Text**, find **Theme** and choose **Dark**. kstack remembers this choice for the reader and library.
 
 Open **For You** to find articles from Substack's recommendations. Swipe for more, or choose Refresh from the three-dot menu to get a fresh list.
 
