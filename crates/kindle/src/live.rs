@@ -1,6 +1,7 @@
+use crate::local;
 use kstack_core::{
     app::{App, Effect},
-    content::{Article, Block},
+    content::{Article, Block, is_local_id},
     feed::Feed,
     gfx::{Bitmap, Frame, Rect},
     model::{Connection, Library, Tab},
@@ -20,7 +21,7 @@ use kstack_kindle::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::{
     collections::{HashSet, VecDeque},
-    io::Read,
+    io::{self, Read},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::Command,
@@ -159,6 +160,7 @@ pub struct Live {
     hits: Vec<(Rect, Action)>,
     handoff: Option<Handoff>,
     feeds: [Feed; Tab::COUNT],
+    imports: Vec<kstack_core::model::ListItem>,
     feed_pending: [bool; Tab::COUNT],
     warmed_feed: [bool; Tab::COUNT],
     for_you_load: Option<ForYouLoad>,
@@ -216,6 +218,8 @@ impl Live {
         app.images.clear();
         app.articles.clear();
         app.thumbnails = None;
+        let imports = local::rows();
+        app.library.lists[Tab::Saved as usize].splice(0..0, imports.iter().cloned());
         let _ = jobs.send(Job::Start);
         let open = app.state.current;
         let mut live = Self {
@@ -228,6 +232,7 @@ impl Live {
             hits: Vec::new(),
             handoff: None,
             feeds,
+            imports,
             feed_pending: [false; Tab::COUNT],
             warmed_feed: [false; Tab::COUNT],
             for_you_load: None,
@@ -455,6 +460,9 @@ impl Live {
             Effect::Save(id, saved) => self.change(id, Change::Saved(saved)),
             Effect::Like(id, liked) => self.change(id, Change::Liked(liked)),
             Effect::Comments(id) => {
+                if is_local_id(id) {
+                    return;
+                }
                 let host = app
                     .articles
                     .get(&id)
@@ -502,6 +510,9 @@ impl Live {
                 }
             }
             Effect::Download(id) => {
+                if is_local_id(id) {
+                    return;
+                }
                 if app.state.posts.get(&id).is_some_and(|post| post.downloaded) {
                     let _ = std::fs::remove_file(post_path(id));
                     app.state.posts.entry(id).or_default().downloaded = false;
@@ -549,7 +560,10 @@ impl Live {
         if let Query::Library(query) = &request.query {
             let offline = app.library.connection != Connection::Online;
             let mut batch = search::library_matches(&app.library, &app.state, query, |id| {
-                !offline || app.articles.contains_key(&id) || post_path(id).is_file()
+                !offline
+                    || is_local_id(id)
+                    || app.articles.contains_key(&id)
+                    || post_path(id).is_file()
             });
             if offline {
                 for row in &mut batch.rows {
@@ -603,6 +617,9 @@ impl Live {
     }
 
     fn change(&self, id: u64, change: Change) {
+        if is_local_id(id) {
+            return;
+        }
         let _ = self.jobs.send(Job::Change(id, change));
         if self.signed_in {
             let _ = self.jobs.send(Job::Flush);
@@ -610,6 +627,9 @@ impl Live {
     }
 
     fn read_change(&mut self, id: u64, change: Change) {
+        if is_local_id(id) {
+            return;
+        }
         if self.signed_in {
             self.change(id, change);
         } else if let Some(pending) = &mut self.startup_reads {
@@ -684,6 +704,7 @@ impl Live {
             .into_iter()
             .filter(|id| {
                 seen.insert(*id)
+                    && !is_local_id(*id)
                     && !app.state.posts.get(id).is_some_and(|post| post.downloaded)
                     && !self.pending_downloads.contains(id)
             })
@@ -836,6 +857,9 @@ impl Live {
         }
         app.library.more_posts[tab as usize] = feed.cursor.is_some();
         app.library.lists[tab as usize] = feed.items.clone();
+        if tab == Tab::Saved {
+            app.library.lists[Tab::Saved as usize].splice(0..0, self.imports.iter().cloned());
+        }
         if tab == Tab::ForYou {
             let saved: HashSet<_> = app.library.lists[Tab::Saved as usize]
                 .iter()
@@ -1267,6 +1291,26 @@ fn cache_worker(requests: Receiver<OpenRequest>, jobs: Sender<Job>, done: Sender
             online,
             refresh_preview,
         } = request;
+        if is_local_id(id) {
+            let result = local::article(id).and_then(|article| {
+                for (src, bitmap) in local::images(id)? {
+                    done.send(Done::Image(src, bitmap))
+                        .map_err(io::Error::other)?;
+                }
+                Ok(article)
+            });
+            if done
+                .send(Done::Article(
+                    id,
+                    false,
+                    result.map_err(|error| error.to_string()),
+                ))
+                .is_err()
+            {
+                break;
+            }
+            continue;
+        }
         match store::read::<Article>(&post_path(id)) {
             Ok(article) if !refresh_preview || !article.is_preview() => {
                 for url in photo_urls(&article, 12).into_iter().rev() {

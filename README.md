@@ -64,6 +64,16 @@ Tap the magnifying glass beside the three-dot menu. Choose **Posts**, **Publicat
 
 **Library** searches titles, writers, publication names, and subtitles in the lists kstack has loaded. With Wi-Fi off, it shows the posts you can open on the Kindle. Recent searches stay on the Kindle for as long as kstack is open.
 
+## Import a document
+
+With `uv`, Tectonic, and Poppler installed, build an article folder from a UTF-8 Markdown file. Use `$…$` for math in a sentence and `$$…$$` for an equation on its own line.
+
+```sh
+uv run scripts/import-markdown.py notes.txt out/imports --title "My notes"
+```
+
+Copy the numbered folder it prints into `kstack/data/imports` on the Kindle drive. Reopen kstack and find the article under **Saved**. The article and its equations work offline.
+
 ## Uninstall
 
 Exit kstack before you run the uninstall command.

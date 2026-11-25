@@ -7,6 +7,8 @@ mod input;
 #[cfg(target_os = "linux")]
 mod live;
 #[cfg(target_os = "linux")]
+mod local;
+#[cfg(target_os = "linux")]
 mod photo_detail;
 #[cfg(target_os = "linux")]
 mod reader;

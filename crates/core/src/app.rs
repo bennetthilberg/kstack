@@ -589,7 +589,14 @@ impl App {
                 self.state.tab = tab as usize;
                 self.state.page = 0;
             }
-            A::Post(index) if elapsed >= Duration::from_millis(500) => {
+            A::Post(index)
+                if elapsed >= Duration::from_millis(500)
+                    && self
+                        .library
+                        .items()
+                        .get(index)
+                        .is_some_and(|item| !crate::content::is_local_id(item.id)) =>
+            {
                 self.library.menu = Some(Menu::Row(index))
             }
             A::Post(index) => {

@@ -44,6 +44,8 @@ In 0.1.6, only the drawn picture opens the photo viewer. A two-finger pinch zoom
 
 In 0.1.7, the viewer uses the on-page image when it opens and fetches a larger copy in the background when zoom needs more pixels. The larger copy stays in a separate cache. On the Kindle, opening a cached chart submitted the first frame in about 120 ms. The chart sharpened in place once the 2,200 × 2,998 copy arrived.
 
+In 0.1.8, imported Markdown articles appear under Saved and work offline. The Kindle test opened a local article with 258 formulas and checked inline math and all three display equations in dark mode. The layout check counted every formula across all text sizes and margins.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

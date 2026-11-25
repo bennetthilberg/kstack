@@ -13,6 +13,16 @@ pub struct Span {
     pub code: bool,
     pub link: Option<String>,
     pub footnote: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation: Option<Equation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Equation {
+    pub src: String,
+    pub width: u32,
+    pub height: u32,
+    pub baseline: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -68,6 +78,10 @@ pub struct Article {
 }
 
 impl Article {
+    pub fn is_local(&self) -> bool {
+        is_local_id(self.id)
+    }
+
     pub fn from_response(value: &Value) -> Option<Self> {
         Self::parse_response(value, false)
     }
@@ -178,6 +192,11 @@ impl Article {
     pub fn is_preview(&self) -> bool {
         matches!(self.blocks.last(), Some(Block::Paywall))
     }
+}
+
+// Substack uses positive JSON integers within JavaScript's safe integer range.
+pub fn is_local_id(id: u64) -> bool {
+    id >= 1 << 63
 }
 
 pub fn parse(html: &str) -> (Vec<Block>, BTreeMap<u32, Vec<Block>>) {

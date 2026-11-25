@@ -1,5 +1,5 @@
 use crate::{
-    content::{Article, Block, Image, Span},
+    content::{Article, Block, Equation, Image, Span},
     gfx::{INK, SECONDARY, WIDTH},
     text::{Face, Fonts, Style},
 };
@@ -122,6 +122,14 @@ pub struct Piece {
     pub width: f32,
     pub link: Option<String>,
     pub footnote: Option<u32>,
+    pub equation: Option<PlacedEquation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacedEquation {
+    pub src: String,
+    pub ascent: i32,
+    pub height: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +138,8 @@ pub struct Line {
     pub indent: i32,
     pub y: i32,
     pub height: i32,
+    pub leading: i32,
+    pub top_padding: i32,
     pub quote: bool,
     pub boxed: bool,
 }
@@ -143,6 +153,7 @@ pub enum Item {
     },
     Image {
         y: i32,
+        width: i32,
         height: i32,
         image: Image,
     },
@@ -180,6 +191,7 @@ struct Word {
     footnote: Option<u32>,
     space: String,
     start: usize,
+    equation: Option<Equation>,
 }
 
 struct Wrapped {
@@ -194,6 +206,19 @@ fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool)
     let mut space = String::new();
     for span in spans {
         let style = style(span);
+        if let Some(equation) = &span.equation {
+            words.push_back(Word {
+                text: span.text.clone(),
+                style,
+                link: None,
+                footnote: None,
+                space: std::mem::take(&mut space),
+                start: offset,
+                equation: Some(equation.clone()),
+            });
+            offset += span.text.len();
+            continue;
+        }
         let mut start = 0;
         let mut cursor = span.text.char_indices().peekable();
         while let Some((i, c)) = cursor.next() {
@@ -206,6 +231,7 @@ fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool)
                         footnote: span.footnote,
                         space: std::mem::take(&mut space),
                         start: offset + start,
+                        equation: None,
                     });
                 }
                 if preserve {
@@ -224,6 +250,7 @@ fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool)
                 footnote: span.footnote,
                 space: std::mem::take(&mut space),
                 start: offset + start,
+                equation: None,
             });
         }
         offset += span.text.len();
@@ -232,6 +259,38 @@ fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool)
 }
 
 static DICTIONARY: OnceLock<Option<Standard>> = OnceLock::new();
+
+fn equation_scale(equation: &Equation, size: u16, width: f32) -> f32 {
+    // Import assets are rasterized at 48 pixels per 12 pt em.
+    (f32::from(size) / 48.0).min(width / equation.width.max(1) as f32)
+}
+
+fn joined_equation_width(
+    fonts: &mut Fonts,
+    word: &Word,
+    following: &VecDeque<Word>,
+    width: f32,
+) -> f32 {
+    // Keep directly adjoining punctuation with its formula.
+    let mut joined = following
+        .iter()
+        .take_while(|next| next.space.is_empty())
+        .peekable();
+    if joined.peek().is_none()
+        || (word.equation.is_none() && joined.peek().is_some_and(|next| next.equation.is_none()))
+    {
+        return 0.0;
+    }
+    joined
+        .map(|next| {
+            if let Some(equation) = &next.equation {
+                equation.width as f32 * equation_scale(equation, next.style.size, width)
+            } else {
+                fonts.width(&next.text, next.style)
+            }
+        })
+        .sum()
+}
 
 fn split_word(
     fonts: &mut Fonts,
@@ -291,27 +350,49 @@ fn wrap(
         let mut pieces = Vec::new();
         let mut spaces = Vec::new();
         let mut x = 0.0;
+        let mut above = 0;
+        let mut below = 0;
         while let Some(mut word) = words.pop_front() {
             let gap = if preserve || !pieces.is_empty() {
                 fonts.width(&word.space, word.style)
             } else {
                 0.0
             };
-            let mut measured = fonts.width(&word.text, word.style);
-            if x + gap + measured > width {
+            let joined = joined_equation_width(fonts, &word, &words, width);
+            let equation = word.equation.as_ref().map(|equation| {
+                let scale = equation_scale(equation, word.style.size, (width - joined).max(1.0));
+                (
+                    (equation.width as f32 * scale).max(1.0),
+                    PlacedEquation {
+                        src: equation.src.clone(),
+                        ascent: (equation.baseline as f32 * scale).round() as i32,
+                        height: (equation.height as f32 * scale).round().max(1.0) as i32,
+                    },
+                )
+            });
+            let mut measured = equation
+                .as_ref()
+                .map_or_else(|| fonts.width(&word.text, word.style), |(width, _)| *width);
+            let reserve = if measured + joined <= width {
+                joined
+            } else {
+                0.0
+            };
+            if x + gap + measured + reserve > width {
                 let available = width - x - gap;
                 let can_hyphenate = !preserve
                     && (pieces.is_empty() || (width - x) > spaces.len() as f32 * gap * 0.4);
                 let allow_any_split = pieces.is_empty() || !word.space.is_empty();
-                if let Some((left, right)) = allow_any_split
-                    .then(|| {
-                        let mut word = word.clone();
-                        if pieces.is_empty() {
-                            word.space.clear();
-                        }
-                        split_word(fonts, &word, available, can_hyphenate)
-                    })
-                    .flatten()
+                if let Some((left, right)) =
+                    (equation.is_none() && reserve == 0.0 && allow_any_split)
+                        .then(|| {
+                            let mut word = word.clone();
+                            if pieces.is_empty() {
+                                word.space.clear();
+                            }
+                            split_word(fonts, &word, available, can_hyphenate)
+                        })
+                        .flatten()
                 {
                     word = left;
                     measured = fonts.width(&word.text, word.style);
@@ -320,6 +401,12 @@ fn wrap(
                     words.push_front(word);
                     break;
                 }
+            }
+            let equation = equation.map(|(_, equation)| equation);
+            if let Some(equation) = &equation {
+                let baseline = (leading + i32::from(word.style.size)) / 2 - 2;
+                above = above.max(equation.ascent - baseline + 2);
+                below = below.max(baseline + equation.height - equation.ascent - leading + 2);
             }
             if gap > 0.0 && !pieces.is_empty() {
                 spaces.push(pieces.len());
@@ -332,6 +419,7 @@ fn wrap(
                 width: measured,
                 link: word.link,
                 footnote: word.footnote,
+                equation,
             });
             x += measured;
         }
@@ -357,7 +445,9 @@ fn wrap(
                 pieces,
                 y: 0,
                 indent: 0,
-                height: leading,
+                height: leading + above + below,
+                leading,
+                top_padding: above,
                 quote: false,
                 boxed: false,
             },
@@ -403,7 +493,7 @@ impl Builder<'_> {
         if lines.is_empty() {
             return;
         }
-        let leading = lines[0].line.height;
+        let leading = lines[0].line.leading;
         let count = lines.len();
         let mut lines = VecDeque::from(lines);
         if self.y != self.top {
@@ -413,8 +503,14 @@ impl Builder<'_> {
             self.room((count as i32 + 2) * leading);
         }
         while !lines.is_empty() {
-            let space = ((self.bottom - self.y) / leading).max(0) as usize;
-            let mut fit = space.min(lines.len());
+            let mut remaining = self.bottom - self.y;
+            let mut fit = lines
+                .iter()
+                .take_while(|line| {
+                    remaining -= line.line.height;
+                    remaining >= 0
+                })
+                .count();
             if count > 2 && fit < lines.len() && fit > 1 && lines.len() - fit == 1 {
                 fit -= 1;
             }
@@ -497,6 +593,7 @@ impl Builder<'_> {
                             width: 18.0,
                             link: None,
                             footnote: None,
+                            equation: None,
                         },
                     );
                 }
@@ -571,6 +668,8 @@ impl Builder<'_> {
                                 indent: 14,
                                 y: 0,
                                 height: 22,
+                                leading: 22,
+                                top_padding: 0,
                                 quote: false,
                                 boxed: true,
                             },
@@ -650,7 +749,12 @@ impl Builder<'_> {
                     .collect();
                 let cols = cells.iter().map(Vec::len).max().unwrap_or(0);
                 let equal_width = self.width / cols.max(1) as i32;
-                let fits = cols > 0
+                let fits = !rows
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|span| span.equation.is_some())
+                    && cols > 0
                     && cols <= 4
                     && cells.iter().all(|row| {
                         row.iter().all(|cell| {
@@ -746,8 +850,21 @@ impl Builder<'_> {
     }
 
     fn image(&mut self, image: &Image) {
-        let height = ((self.width as u64 * u64::from(image.height)) / u64::from(image.width.max(1)))
-            .clamp(48, ((self.bottom - self.top) * 3 / 5) as u64) as i32;
+        let max_height = (self.bottom - self.top) * 3 / 5;
+        let (width, height) = if image.math && image.src.starts_with("local:") {
+            let scale = (f32::from(self.settings.size()) / 22.0)
+                .min(self.width as f32 / image.width.max(1) as f32)
+                .min(max_height as f32 / image.height.max(1) as f32);
+            (
+                (image.width as f32 * scale).round().max(1.0) as i32,
+                (image.height as f32 * scale).round().max(1.0) as i32,
+            )
+        } else {
+            let height = ((self.width as u64 * u64::from(image.height))
+                / u64::from(image.width.max(1)))
+            .clamp(48, max_height as u64) as i32;
+            (self.width, height)
+        };
         let words = tokens(&image.caption, |_| Style::ui(15, 400, SECONDARY), false);
         let mut caption = wrap(self.fonts, words, self.width, 21, false, true, false);
         caption.truncate(4);
@@ -757,6 +874,7 @@ impl Builder<'_> {
         }
         self.page.items.push(Item::Image {
             y: self.y,
+            width,
             height,
             image: image.clone(),
         });
@@ -942,4 +1060,45 @@ pub fn page_containing(pages: &[Page], position: Position) -> usize {
     pages
         .partition_point(|page| page.position <= position)
         .saturating_sub(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_equation_wraps_with_its_punctuation_and_gets_extra_height() {
+        let style = Style::ui(24, 400, INK);
+        let mut fonts = Fonts::default();
+        let width = (fonts.width("Before ", style) + 120.0).ceil() as i32;
+        let spans = [
+            plain("Before "),
+            Span {
+                equation: Some(Equation {
+                    src: "local:test.png".into(),
+                    width: 240,
+                    height: 100,
+                    baseline: 60,
+                }),
+                ..plain("x/y")
+            },
+            plain("?"),
+        ];
+        let lines = wrap(
+            &mut fonts,
+            tokens(&spans, |_| style, false),
+            width,
+            32,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(lines.len(), 2);
+        let [formula, punctuation] = &lines[1].line.pieces[..] else {
+            panic!("The formula and question mark should share a line");
+        };
+        assert!(formula.equation.is_some());
+        assert_eq!(punctuation.text, "?");
+        assert!(lines[1].line.height >= 50);
+    }
 }

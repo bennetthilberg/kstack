@@ -312,7 +312,9 @@ pub(crate) fn render_page(
         .unwrap_or(&reader.pages[reader.page]);
     for item in &displayed.items {
         match item {
-            Item::Line(line) => draw_line(&mut painter, &mut layout, line, margin, width, 0),
+            Item::Line(line) => {
+                draw_line(&mut painter, &mut layout, line, margin, width, 0, images)
+            }
             Item::Publication { y, name } => {
                 let mark = name.chars().next().unwrap_or(' ').to_string();
                 let box_rect = Rect::new(margin, *y, 26, 26);
@@ -320,8 +322,18 @@ pub(crate) fn render_page(
                 painter.center(box_rect, &mark, 15, 700, BG);
                 painter.uppercase(margin + 36, *y + 5, name);
             }
-            Item::Image { y, height, image } => {
-                let rect = Rect::new(margin, *y, width, *height);
+            Item::Image {
+                y,
+                width: image_width,
+                height,
+                image,
+            } => {
+                let rect = Rect::new(
+                    margin + (width - image_width) / 2,
+                    *y,
+                    *image_width,
+                    *height,
+                );
                 if let Some(bitmap) = images.get(&image.src) {
                     let dest = photo::fitted(rect, bitmap);
                     photo::draw(painter.frame, dest, bitmap, image.math);
@@ -389,6 +401,9 @@ pub(crate) fn render_page(
                 .into_iter()
                 .enumerate()
                 {
+                    if reader.article.is_local() {
+                        break;
+                    }
                     let w = (width - 24) / 3;
                     let rect = Rect::new(margin + index as i32 * (w + 12), *y + 42, w, 48);
                     painter.button(rect, label, index == 2);
@@ -455,7 +470,9 @@ pub(crate) fn render_page(
         Overlay::Bars { origin } => bars(&mut painter, &mut layout, reader, *origin),
         Overlay::Appearance(tab) => appearance(&mut painter, &mut layout, reader, *tab),
         Overlay::Fonts(page) => font_list(&mut painter, &mut layout, *page),
-        Overlay::Footnote { id, page } => footnote(&mut painter, &mut layout, reader, *id, *page),
+        Overlay::Footnote { id, page } => {
+            footnote(&mut painter, &mut layout, reader, *id, *page, images)
+        }
         Overlay::Link(url) => link(&mut painter, &mut layout, url),
         Overlay::Menu => {
             let mut actions = vec![
@@ -471,6 +488,9 @@ pub(crate) fn render_page(
                     Action::External(reader.article.url.clone()),
                 ),
             ];
+            if reader.article.is_local() {
+                actions.clear();
+            }
             if reader.kindle_quick_settings {
                 actions.push(("gear", "Kindle Quick Settings", Action::KindleSettings));
             }
@@ -522,6 +542,7 @@ fn draw_line(
     margin: i32,
     width: i32,
     offset_y: i32,
+    images: &HashMap<String, Bitmap>,
 ) {
     let y = line.y + offset_y;
     if line.quote {
@@ -534,7 +555,29 @@ fn draw_line(
     }
     for piece in &line.pieces {
         let x = (margin + line.indent) as f32 + piece.x;
-        let baseline = y + (line.height + i32::from(piece.style.size)) / 2 - 2;
+        let baseline = y + line.top_padding + (line.leading + i32::from(piece.style.size)) / 2 - 2;
+        if let Some(equation) = &piece.equation {
+            if let Some(bitmap) = images.get(&equation.src) {
+                let left = x.round() as i32;
+                let right = (x + piece.width).round() as i32;
+                let rect = Rect::new(
+                    left,
+                    baseline - equation.ascent,
+                    (right - left).max(1),
+                    equation.height,
+                );
+                photo::draw(p.frame, rect, bitmap, true);
+            } else {
+                p.label_fit(
+                    x.round() as i32,
+                    baseline - i32::from(piece.style.size),
+                    &piece.text,
+                    piece.width as i32,
+                    piece.style,
+                );
+            }
+            continue;
+        }
         let (style, baseline) = if piece.footnote.is_some() {
             (Style::ui(13, 600, INK), baseline - 8)
         } else {
@@ -617,6 +660,12 @@ fn bars(p: &mut Painter<'_>, layout: &mut Layout, reader: &Reader, origin: usize
         (514, "bookmark", Action::Save),
         (566, "more", Action::Menu),
     ] {
+        if reader.article.is_local()
+            && (matches!(action, Action::Comments | Action::Save)
+                || action == Action::Menu && !reader.kindle_quick_settings)
+        {
+            continue;
+        }
         if icon.is_empty() {
             p.center(Rect::new(x, 8, 52, 52), "Aa", 22, 600, INK);
         } else {
@@ -919,7 +968,14 @@ fn step(
     }
 }
 
-fn footnote(p: &mut Painter<'_>, layout: &mut Layout, reader: &Reader, id: u32, page: usize) {
+fn footnote(
+    p: &mut Painter<'_>,
+    layout: &mut Layout,
+    reader: &Reader,
+    id: u32,
+    page: usize,
+    images: &HashMap<String, Bitmap>,
+) {
     let Some(blocks) = reader.article.footnotes.get(&id) else {
         return;
     };
@@ -949,7 +1005,7 @@ fn footnote(p: &mut Painter<'_>, layout: &mut Layout, reader: &Reader, id: u32, 
     p.uppercase(32, y + 6, &format!("Note {id}"));
     for item in &content.items {
         if let Item::Line(line) = item {
-            draw_line(p, layout, line, 36, WIDTH - 72, y - 18);
+            draw_line(p, layout, line, 36, WIDTH - 72, y - 18, images);
         }
     }
     if pages.len() > 1 {
