@@ -3,7 +3,7 @@ use super::{Graphics, components::Painter, photo};
 use crate::{
     content::{Article, Block},
     gfx::{BG, Bitmap, FILL, Frame, INK, LINE, Rect, SECONDARY, WIDTH},
-    paginate::{self, Item, Line, Page, Position, Reading, SIZES},
+    paginate::{self, Item, Line, Page, Position, Reading, SIZES, TABLE_PAD_X},
     text::Style,
 };
 use qrcode::{Color, QrCode};
@@ -365,24 +365,40 @@ pub(crate) fn render_page(
                     painter.icon(icon.x + 10, icon.y + 10, "play", 26, INK);
                 }
             }
-            Item::TableRow { y, cells, heading } => {
-                let col = width / cells.len().max(1) as i32;
-                for (index, cell) in cells.iter().enumerate() {
-                    let x = margin + index as i32 * col;
+            Item::TableRow {
+                y,
+                height,
+                cells,
+                heading,
+            } => {
+                let mut x = margin;
+                for cell in cells {
                     painter.frame.outline(
-                        Rect::new(x, *y, col + 1, 31),
+                        Rect::new(x, *y, cell.width + 1, height + 1),
                         0,
                         1,
                         LINE,
                         if *heading { FILL } else { BG },
                     );
-                    painter.label_fit(
-                        x + 8,
-                        y + 5,
-                        cell,
-                        col - 16,
-                        Style::ui(16, if *heading { 700 } else { 400 }, INK),
-                    );
+                    painter.frame.set_clip(Some(Rect::new(
+                        x + 1,
+                        y + 1,
+                        cell.width - 1,
+                        height - 1,
+                    )));
+                    for line in &cell.lines {
+                        draw_line(
+                            &mut painter,
+                            &mut layout,
+                            line,
+                            x + TABLE_PAD_X,
+                            cell.width - 2 * TABLE_PAD_X,
+                            *y,
+                            images,
+                        );
+                    }
+                    painter.frame.set_clip(None);
+                    x += cell.width;
                 }
             }
             Item::End { y } => {

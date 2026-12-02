@@ -1,7 +1,7 @@
 use kstack_core::{
     DESIGN_HEIGHT, DESIGN_WIDTH,
     app::Effect,
-    content::{self, Article, Block},
+    content::{self, Article, Block, Equation, Span},
     demo,
     gfx::{Bitmap, Frame, Rect, WIDTH},
     paginate::{self, Item, Position, Reading},
@@ -270,6 +270,91 @@ fn a_link_next_to_a_footnote_keeps_its_own_target() {
 }
 
 #[test]
+fn wrapped_table_rows_keep_their_headers_and_reading_positions() {
+    let cell = |text: &str| {
+        vec![Span {
+            text: text.into(),
+            ..Span::default()
+        }]
+    };
+    let mut rows = vec![vec![cell("#"), cell("Author"), cell("Description")]];
+    for index in 1..=6 {
+        let mut description = cell(&format!("Row {index} {}", "some longer text ".repeat(13)));
+        description.push(Span {
+            text: "x^2".into(),
+            equation: Some(Equation {
+                src: "local:math.png".into(),
+                width: 64,
+                height: 40,
+                baseline: 36,
+            }),
+            ..Span::default()
+        });
+        rows.push(vec![cell(&index.to_string()), cell("Russell"), description]);
+    }
+    let article = Article {
+        blocks: vec![Block::Table(rows)],
+        ..Article::default()
+    };
+    let settings = Reading::default();
+    let mut fonts = Fonts::default();
+    let pages = paginate::paginate(&article, &mut fonts, &settings, 350);
+    assert!(pages.len() > 1);
+    let mut count = 0;
+    for page in &pages {
+        assert!(matches!(
+            page.items[0],
+            Item::TableRow { heading: true, .. }
+        ));
+        for item in &page.items[1..] {
+            let Item::TableRow {
+                y,
+                height,
+                cells,
+                heading: false,
+            } = item
+            else {
+                panic!("Expected a table row.");
+            };
+            count += 1;
+            assert!(y + height < 326);
+            assert!(cells[0].width < cells[2].width / 2);
+            assert_eq!(cells[0].lines[0].pieces[0].text, count.to_string());
+            assert_eq!(cells[1].lines.len(), 1);
+            assert_eq!(cells[1].lines[0].pieces[0].text, "Russell");
+            assert!(cells[2].lines.len() > 1);
+            assert!(
+                cells[2]
+                    .lines
+                    .iter()
+                    .flat_map(|line| &line.pieces)
+                    .any(|piece| piece.equation.is_some())
+            );
+        }
+    }
+    assert_eq!(count, 6);
+    assert!(
+        pages
+            .windows(2)
+            .all(|pair| pair[0].position < pair[1].position)
+    );
+    let position = pages[1].position;
+    let preview = paginate::preview_from(&article, &mut fonts, &settings, 350, position).unwrap();
+    let first_body_number = |page: &paginate::Page| {
+        let Item::TableRow {
+            cells,
+            heading: false,
+            ..
+        } = &page.items[1]
+        else {
+            panic!("Expected a table row.");
+        };
+        cells[0].lines[0].pieces[0].text.clone()
+    };
+    assert_eq!(first_body_number(&preview), first_body_number(&pages[1]));
+}
+
+#[test]
 fn paginates_local_substack_samples_without_vertical_overflow() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     let samples = std::fs::read_dir(root)
@@ -302,7 +387,7 @@ fn paginates_local_substack_samples_without_vertical_overflow() {
                     Item::Rule { y, .. } => y + 2,
                     Item::End { y } => y + 90,
                     Item::CardFrame { y, height, .. } => y + height,
-                    Item::TableRow { y, .. } => y + 31,
+                    Item::TableRow { y, height, .. } => y + height + 1,
                 };
                 assert!(
                     bottom <= 816,

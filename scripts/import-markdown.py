@@ -195,6 +195,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path, help="Directory to hold the new article folder")
     parser.add_argument("--title", required=True)
+    parser.add_argument("--author", default="")
     args = parser.parse_args()
 
     data = args.source.read_bytes()
@@ -212,7 +213,7 @@ def main():
         folder.mkdir()
         assets = equation_assets(root, folder, article_id, work)
         article = dict(id=article_id, title=args.title, subtitle="", publication="Local documents",
-                       author="", date="", url="", words=len(source.split()), cover=None,
+                       author=args.author, date="", url="", words=len(source.split()), cover=None,
                        blocks=list(blocks(root, assets)), footnotes={})
         (folder / "article.json").write_text(json.dumps(article, ensure_ascii=False))
         folder.rename(dest)

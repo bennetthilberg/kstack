@@ -66,13 +66,13 @@ Tap the magnifying glass beside the three-dot menu. Choose **Posts**, **Publicat
 
 ## Import a document
 
-With `uv`, Tectonic, and Poppler installed, build an article folder from a UTF-8 Markdown file. Use `$…$` for math in a sentence and `$$…$$` for an equation on its own line.
+With `uv`, Tectonic, and Poppler installed, build an article folder from a UTF-8 Markdown file. Use `$…$` for math in a sentence. Put `$$…$$` on its own line for a display equation, with a blank line before and after.
 
 ```sh
-uv run scripts/import-markdown.py notes.txt out/imports --title "My notes"
+uv run scripts/import-markdown.py notes.txt out/imports --title "My notes" --author "Jane Doe"
 ```
 
-Copy the numbered folder it prints into `kstack/data/imports` on the Kindle drive. Reopen kstack and find the article under **Saved**. The article and its equations work offline.
+The author is optional. Copy the numbered folder into `kstack/data/imports` on the Kindle drive. Reopen kstack and find the article under **Saved**. The article and its equations work offline.
 
 ## Uninstall
 

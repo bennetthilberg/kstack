@@ -52,6 +52,7 @@ Open `kstack reader test` in the Library. If it opens to a reading page, tap nea
 - [x] Opened a cached chart on the Kindle, then zoomed in. A 2,200 × 2,998 copy sharpened the labels in the same crop.
 - [x] Reopened the chart offline and matched the sharp zoom view from the online test. Switched between Dark and Light using the reader's Aa menu.
 - [x] Opened a local article from Saved with Wi-Fi off. Checked inline exponents, fractions with underbraces, and equations that span several lines.
+- [x] Read two tables in an imported article on the Kindle. Checked repeated headers, author names, and the saved reading position inside a table.
 - [ ] Pinch into a real photo or chart. Check how the panel feels as you drag across the image and swipe through the library.
 - [x] Changed font size in `Aa` on the Kindle. The simulator also checks that the same reading position survives reflow.
 - [x] Tapped beside a footnote number on the Kindle. The note opened, and closing it restored the same page.

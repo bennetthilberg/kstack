@@ -10,6 +10,8 @@ use std::{collections::VecDeque, sync::OnceLock};
 pub const SIZES: [u16; 14] = [15, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 31, 34, 38];
 const PAGE_TOP: i32 = 22;
 const PAGE_BOTTOM_INSET: i32 = 24;
+pub(crate) const TABLE_PAD_X: i32 = 8;
+const TABLE_PAD_Y: i32 = 6;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -145,6 +147,12 @@ pub struct Line {
 }
 
 #[derive(Clone, Debug)]
+pub struct TableCell {
+    pub width: i32,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug)]
 pub enum Item {
     Line(Line),
     Publication {
@@ -171,7 +179,8 @@ pub enum Item {
     },
     TableRow {
         y: i32,
-        cells: Vec<String>,
+        height: i32,
+        cells: Vec<TableCell>,
         heading: bool,
     },
 }
@@ -199,6 +208,14 @@ struct Wrapped {
     start: usize,
     words: usize,
 }
+
+struct TableRow {
+    height: i32,
+    words: usize,
+    cells: Vec<TableCell>,
+}
+
+type Table = [Vec<Vec<Span>>];
 
 fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool) -> VecDeque<Word> {
     let mut words = VecDeque::new();
@@ -738,60 +755,7 @@ impl Builder<'_> {
                     self.lines(lines, 18, false);
                 }
             }
-            Block::Table(rows) => {
-                let cells: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|cell| cell.iter().map(|span| span.text.as_str()).collect())
-                            .collect()
-                    })
-                    .collect();
-                let cols = cells.iter().map(Vec::len).max().unwrap_or(0);
-                let equal_width = self.width / cols.max(1) as i32;
-                let fits = !rows
-                    .iter()
-                    .flatten()
-                    .flatten()
-                    .any(|span| span.equation.is_some())
-                    && cols > 0
-                    && cols <= 4
-                    && cells.iter().all(|row| {
-                        row.iter().all(|cell| {
-                            self.fonts.width(cell, Style::ui(16, 400, INK))
-                                <= (equal_width - 18) as f32
-                        })
-                    });
-                if fits {
-                    for (index, mut row) in cells.into_iter().enumerate() {
-                        self.room(31);
-                        row.resize(cols, String::new());
-                        self.page.items.push(Item::TableRow {
-                            y: self.y,
-                            cells: row,
-                            heading: index == 0,
-                        });
-                        self.y += 30;
-                    }
-                } else if let Some((headers, body)) = rows.split_first() {
-                    if body.is_empty() {
-                        for header in headers {
-                            self.ui(header, 16, 700, INK, 3, false, false);
-                        }
-                    }
-                    for row in body {
-                        self.rule(false, 10);
-                        for (index, cell) in row.iter().enumerate() {
-                            let mut spans = headers.get(index).cloned().unwrap_or_default();
-                            if !spans.is_empty() {
-                                spans.push(plain(": "));
-                            }
-                            spans.extend_from_slice(cell);
-                            self.ui(&spans, 16, 400, INK, 3, false, false);
-                        }
-                    }
-                }
-            }
+            Block::Table(rows) => self.table(rows, 0),
             Block::Paywall => {
                 self.room(120);
                 self.rule(false, 24);
@@ -815,6 +779,232 @@ impl Builder<'_> {
                     true,
                     false,
                 );
+            }
+        }
+    }
+
+    fn table(&mut self, rows: &Table, start: usize) {
+        let Some(headers) = rows.first() else { return };
+        let mut offsets = Vec::with_capacity(rows.len());
+        let mut offset = 0;
+        for (index, row) in rows.iter().enumerate() {
+            offsets.push(offset);
+            for (col, cell) in row.iter().enumerate() {
+                let header = (index != 0).then(|| headers.get(col)).flatten();
+                offset += table_cell_bytes(header.map(Vec::as_slice), cell);
+            }
+            offset += 1;
+        }
+        let first = offsets.partition_point(|&offset| offset <= start) - 1;
+        let Some(mut layout) = self.table_grid(rows).map(Vec::into_iter) else {
+            self.table_cards(rows, &offsets, first, start);
+            return;
+        };
+        let header = layout.next().unwrap();
+        let mut body = layout.enumerate().skip(first.saturating_sub(1)).peekable();
+        let gap = if self.y == self.top { 0 } else { 14 };
+        let first_height = body.peek().map_or(0, |(_, row)| row.height);
+        if self.y + gap + header.height + first_height + 1 > self.bottom {
+            self.new_page(Position {
+                byte: offsets[first],
+                ..self.pos
+            });
+        } else {
+            self.y += gap;
+        }
+        self.table_row(&header, true, first == 0);
+        for (index, row) in body {
+            if self.y + row.height + 1 > self.bottom {
+                self.new_page(Position {
+                    byte: offsets[index + 1],
+                    ..self.pos
+                });
+                self.table_row(&header, true, false);
+            }
+            self.table_row(&row, false, true);
+        }
+    }
+
+    fn table_grid(&mut self, rows: &Table) -> Option<Vec<TableRow>> {
+        let cols = rows.iter().map(Vec::len).max()?;
+        let size = self.settings.size() - self.settings.size() / 10;
+        if !(1..=4).contains(&cols) {
+            return None;
+        }
+        let leading = self.settings.leading() - i32::from(self.settings.size() - size);
+        let style = |span: &Span, header: bool| {
+            let mut style = self.settings.body(span);
+            style.size = size;
+            if header {
+                style.weight = 700;
+            }
+            style
+        };
+        let inset = 2 * TABLE_PAD_X;
+        let mut natural = vec![inset + 1; cols];
+        let all_words: Vec<Vec<_>> = rows
+            .iter()
+            .enumerate()
+            .map(|(row_index, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(col, cell)| {
+                        let words = tokens(cell, |span| style(span, row_index == 0), false);
+                        let width: f32 = words
+                            .iter()
+                            .map(|word| {
+                                let text_width = word.equation.as_ref().map_or_else(
+                                    || self.fonts.width(&word.text, word.style),
+                                    |equation| equation.width as f32 * f32::from(size) / 48.0,
+                                );
+                                self.fonts.width(&word.space, word.style) + text_width
+                            })
+                            .sum();
+                        natural[col] = natural[col].max(width.ceil() as i32 + inset);
+                        words
+                    })
+                    .collect()
+            })
+            .collect();
+        let em = i32::from(size);
+        let minimum = 3 * em + inset;
+        let mut widths: Vec<_> = natural.iter().map(|&width| width.min(minimum)).collect();
+        let mut extra = self.width - widths.iter().sum::<i32>();
+        if extra < 0 {
+            return None;
+        }
+        // Keep short labels, names, and numbers on one line when there is room.
+        for (width, &want) in widths.iter_mut().zip(&natural) {
+            if want <= 5 * em + inset && want - *width <= extra {
+                extra -= want - *width;
+                *width = want;
+            }
+        }
+        let weights: Vec<_> = natural
+            .iter()
+            .zip(&widths)
+            .map(|(want, min)| i64::from((want - min).max(1)))
+            .collect();
+        let total = weights.iter().sum::<i64>();
+        let extra = i64::from(extra);
+        let mut weight_so_far = 0;
+        for (width, weight) in widths.iter_mut().zip(weights) {
+            let before = extra * weight_so_far / total;
+            weight_so_far += weight;
+            *width += (extra * weight_so_far / total - before) as i32;
+        }
+        let layout: Vec<_> = all_words
+            .into_iter()
+            .map(|row| {
+                let mut words_by_cell = row.into_iter();
+                let mut height = leading + 2 * TABLE_PAD_Y;
+                let mut count = 0;
+                let cells = widths
+                    .iter()
+                    .map(|&width| {
+                        let mut y = TABLE_PAD_Y;
+                        let lines = wrap(
+                            self.fonts,
+                            words_by_cell.next().unwrap_or_default(),
+                            width - inset,
+                            leading,
+                            false,
+                            false,
+                            false,
+                        )
+                        .into_iter()
+                        .map(
+                            |Wrapped {
+                                 mut line, words, ..
+                             }| {
+                                line.y = y;
+                                y += line.height;
+                                count += words;
+                                line
+                            },
+                        )
+                        .collect();
+                        height = height.max(y + TABLE_PAD_Y);
+                        TableCell { width, lines }
+                    })
+                    .collect();
+                TableRow {
+                    height,
+                    words: count,
+                    cells,
+                }
+            })
+            .collect();
+        let tallest_body = layout
+            .iter()
+            .skip(1)
+            .map(|row| row.height)
+            .max()
+            .unwrap_or(0);
+        (layout[0].height + tallest_body < self.bottom - self.top).then_some(layout)
+    }
+
+    fn table_row(&mut self, row: &TableRow, heading: bool, count_words: bool) {
+        self.page.items.push(Item::TableRow {
+            y: self.y,
+            height: row.height,
+            cells: row.cells.clone(),
+            heading,
+        });
+        self.y += row.height;
+        if count_words {
+            self.page.words += row.words;
+        }
+    }
+
+    fn table_cards(&mut self, rows: &Table, offsets: &[usize], first: usize, start: usize) {
+        for (index, (row, &offset)) in rows
+            .iter()
+            .zip(offsets)
+            .enumerate()
+            .skip(first.max(usize::from(rows.len() > 1)))
+        {
+            let mut cell_start = offset;
+            let mut first_cell = true;
+            for (column, cell) in row.iter().enumerate() {
+                let header = (index != 0)
+                    .then(|| rows[0].get(column))
+                    .flatten()
+                    .map(Vec::as_slice);
+                let end = cell_start + table_cell_bytes(header, cell);
+                if end > start {
+                    let mut spans = header.unwrap_or_default().to_vec();
+                    for span in &mut spans {
+                        span.bold = true;
+                    }
+                    if !spans.is_empty() {
+                        spans.push(plain(": "));
+                    }
+                    spans.extend_from_slice(cell);
+                    let settings = self.settings;
+                    let mut lines = wrap(
+                        self.fonts,
+                        tokens(&spans, |span| settings.body(span), false),
+                        self.width,
+                        settings.leading(),
+                        false,
+                        false,
+                        false,
+                    );
+                    for line in &mut lines {
+                        line.start += cell_start;
+                    }
+                    let skip = lines
+                        .partition_point(|line| line.start <= start)
+                        .saturating_sub(1);
+                    if first_cell {
+                        self.pos.byte = cell_start;
+                        self.rule(false, 10);
+                        first_cell = false;
+                    }
+                    self.lines(lines.split_off(skip), 3, false);
+                }
+                cell_start = end;
             }
         }
     }
@@ -888,6 +1078,17 @@ fn plain(text: &str) -> Span {
         text: text.to_owned(),
         ..Span::default()
     }
+}
+
+fn table_cell_bytes(header: Option<&[Span]>, cell: &[Span]) -> usize {
+    let label = header.filter(|spans| !spans.is_empty());
+    1 + usize::from(label.is_some()) * 2
+        + label
+            .unwrap_or_default()
+            .iter()
+            .chain(cell)
+            .map(|span| span.text.len())
+            .sum::<usize>()
 }
 
 pub fn paginate(
@@ -1003,8 +1204,12 @@ pub fn preview_from(
             byte: 0,
         };
         if index == position.block && position.byte > 0 {
-            let block = trim_block(block, position.byte);
-            builder.block(&block);
+            if let Block::Table(rows) = block {
+                builder.table(rows, position.byte);
+            } else {
+                let block = trim_block(block, position.byte);
+                builder.block(&block);
+            }
         } else {
             builder.block(block);
         }
