@@ -1,0 +1,47 @@
+CREATE TABLE IF NOT EXISTS articles (
+  id TEXT PRIMARY KEY,
+  rev INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  publication TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL DEFAULT '',
+  words INTEGER NOT NULL DEFAULT 0,
+  html TEXT NOT NULL DEFAULT '',
+  added_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS articles_rev ON articles(rev);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  input TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  article_id TEXT,
+  work TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS counter (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS logins (at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,
+  public_key TEXT NOT NULL,
+  alg INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  counter INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER
+);
+CREATE TABLE IF NOT EXISTS challenges (value TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS math_cache (
+  key TEXT PRIMARY KEY,
+  svg TEXT NOT NULL,
+  width_em REAL NOT NULL,
+  height_em REAL NOT NULL,
+  ascent_em REAL NOT NULL
+);

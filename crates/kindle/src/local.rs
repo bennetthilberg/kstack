@@ -8,10 +8,11 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+use time::OffsetDateTime;
 
 const IMPORTS: &str = "/mnt/us/kstack/data/imports";
 
-fn folder(id: u64) -> PathBuf {
+pub fn folder(id: u64) -> PathBuf {
     Path::new(IMPORTS).join(id.to_string())
 }
 
@@ -27,21 +28,48 @@ pub fn rows() -> Vec<ListItem> {
             continue;
         };
         let Ok(article) = article(id) else { continue };
-        rows.push(ListItem {
-            id,
-            title: article.title,
-            publication: article.publication,
-            author: article.author,
-            subtitle: article.subtitle,
-            time: "Imported".into(),
-            words: article.words,
-            downloaded: true,
-            saved: true,
-            ..ListItem::default()
-        });
+        let added = fs::metadata(folder(id).join("article.json"))
+            .and_then(|info| info.modified())
+            .ok();
+        rows.push((
+            added,
+            ListItem {
+                id,
+                title: article.title,
+                publication: article.publication,
+                author: article.author,
+                subtitle: article.subtitle,
+                time: date_label(&article.date, OffsetDateTime::now_utc().year()),
+                words: article.words,
+                downloaded: true,
+                saved: true,
+                ..ListItem::default()
+            },
+        ));
     }
-    rows.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
-    rows
+    // Newest first, the way the rest of Saved is ordered.
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.cmp(&b.1.title)));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// "Dec 1" for a date this year and "Dec 2025" for an older one, like feed rows.
+fn date_label(date: &str, this_year: i32) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = date.get(..10).unwrap_or_default().split('-');
+    let mut number = || parts.next().and_then(|part| part.parse::<i32>().ok());
+    match (number(), number(), number()) {
+        (Some(year), Some(month @ 1..=12), Some(day @ 1..=31)) => {
+            let month = MONTHS[month as usize - 1];
+            if year == this_year {
+                format!("{month} {day}")
+            } else {
+                format!("{month} {year}")
+            }
+        }
+        _ => "Imported".into(),
+    }
 }
 
 pub fn article(id: u64) -> io::Result<Article> {
@@ -66,4 +94,19 @@ pub fn images(id: u64) -> io::Result<Vec<(String, Bitmap)>> {
         }
     }
     Ok(images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::date_label;
+
+    #[test]
+    fn dates_read_like_the_other_rows() {
+        assert_eq!(date_label("2026-12-01", 2026), "Dec 1");
+        assert_eq!(date_label("2025-03-14", 2026), "Mar 2025");
+        assert_eq!(date_label("2026-12-01T10:00:00Z", 2026), "Dec 1");
+        assert_eq!(date_label("", 2026), "Imported");
+        assert_eq!(date_label("2026-13-01", 2026), "Imported");
+        assert_eq!(date_label("December 2026", 2026), "Imported");
+    }
 }

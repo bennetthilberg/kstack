@@ -3,7 +3,7 @@ use super::{Graphics, components::Painter, photo};
 use crate::{
     content::{Article, Block},
     gfx::{BG, Bitmap, FILL, Frame, INK, LINE, Rect, SECONDARY, WIDTH},
-    paginate::{self, Item, Line, Page, Position, Reading, SIZES, TABLE_PAD_X},
+    paginate::{self, Item, Line, Page, Piece, Position, Reading, SIZES, TABLE_PAD_X},
     text::Style,
 };
 use qrcode::{Color, QrCode};
@@ -33,6 +33,176 @@ pub enum Overlay {
     Link(String),
     Photo(Photo),
     Menu,
+    Define(Lookup),
+}
+
+/// A word the reader pressed and held, with its dictionary entry.
+#[derive(Clone, Debug)]
+pub struct Lookup {
+    pub word: String,
+    /// Where the word sits on the page. Two rectangles when a line break splits it.
+    pub marks: Vec<Rect>,
+    /// The entry, laid out as article blocks.
+    pub blocks: Vec<Block>,
+    pub page: usize,
+}
+
+/// What `word_at` found under a finger.
+pub struct Pressed {
+    /// The whole word, joined back together if a line break hyphenated it.
+    pub text: String,
+    /// Only the part that was touched, in case the join was a wrong guess.
+    pub part: String,
+    pub marks: Vec<Rect>,
+    /// The word may be capitalized only because it begins a sentence.
+    pub starts_sentence: bool,
+    /// The touched side of a dash or slash, when the text has one, with its
+    /// own marks. "work—and" is two words, but "and/or" is one.
+    pub side: Option<(String, Vec<Rect>)>,
+}
+
+/// Marks that separate words without a space around them.
+const JOINTS: [char; 4] = ['\u{2014}', '\u{2013}', '\u{2026}', '/'];
+
+/// The stretch of `piece` between joints that `x` falls on, as a byte range.
+fn side_at(
+    piece: &Piece,
+    start: f32,
+    x: f32,
+    fonts: &mut crate::text::Fonts,
+) -> Option<std::ops::Range<usize>> {
+    if !piece.text.contains(JOINTS) {
+        return None;
+    }
+    let mut from = 0;
+    let mut best: Option<(f32, std::ops::Range<usize>)> = None;
+    for (at, joint) in piece
+        .text
+        .match_indices(JOINTS)
+        .map(|(at, joint)| (at, joint.len()))
+        .chain([(piece.text.len(), 0)])
+    {
+        let range = from..at;
+        from = at + joint;
+        if !piece.text[range.clone()].chars().any(char::is_alphabetic) {
+            continue;
+        }
+        let left = start + fonts.width(&piece.text[..range.start], piece.style);
+        let right = left + fonts.width(&piece.text[range.clone()], piece.style);
+        let distance = (left - x).max(x - right).max(0.0);
+        if best.as_ref().is_none_or(|(nearest, _)| distance < *nearest) {
+            best = Some((distance, range));
+        }
+    }
+    best.map(|(_, range)| range)
+}
+
+/// The word of body text at a point on the current page.
+pub fn word_at(reader: &Reader, x: i32, y: i32, fonts: &mut crate::text::Fonts) -> Option<Pressed> {
+    let margin = reader.settings.margin();
+    let displayed = reader
+        .preview
+        .as_ref()
+        .unwrap_or(&reader.pages[reader.page]);
+    // Each line of text with the x its pieces are measured from and its y offset.
+    let mut lines: Vec<(&Line, i32, i32)> = Vec::new();
+    for item in &displayed.items {
+        match item {
+            Item::Line(line) => lines.push((line, margin, 0)),
+            Item::TableRow { y, cells, .. } => {
+                let mut left = margin;
+                for cell in cells {
+                    lines.extend(cell.lines.iter().map(|line| (line, left + TABLE_PAD_X, *y)));
+                    left += cell.width;
+                }
+            }
+            _ => {}
+        }
+    }
+    // List markers sit left of the text at a negative x; they are not words.
+    let is_word = |piece: &Piece| {
+        piece.footnote.is_none()
+            && piece.equation.is_none()
+            && piece.x >= 0.0
+            && piece.text.chars().any(char::is_alphabetic)
+    };
+    let mark = |line: &Line, left: i32, offset: i32, piece: &Piece| {
+        let size = i32::from(piece.style.size);
+        let baseline = line.y + offset + line.top_padding + (line.leading + size) / 2 - 2;
+        let x = (left + line.indent) as f32 + piece.x;
+        Rect::new(
+            x.floor() as i32 - 2,
+            baseline - size + 1,
+            piece.width.ceil() as i32 + 4,
+            size + size / 3 + 1,
+        )
+    };
+    let broken = |piece: &Piece| piece.text.len() > 1 && piece.text.ends_with('-');
+    for (index, (line, left, offset)) in lines.iter().enumerate() {
+        let top = line.y + offset;
+        if !(top..top + line.height).contains(&y) {
+            continue;
+        }
+        for (at, piece) in line.pieces.iter().enumerate() {
+            let start = (left + line.indent) as f32 + piece.x;
+            let inside = (start - 4.0..=start + piece.width + 4.0).contains(&(x as f32));
+            if !inside || !is_word(piece) {
+                continue;
+            }
+            let mut text = piece.text.clone();
+            let mut marks = vec![mark(line, *left, *offset, piece)];
+            let side = side_at(piece, start, x as f32, fonts).map(|range| {
+                let mut rect = marks[0];
+                rect.x = (start + fonts.width(&piece.text[..range.start], piece.style)).floor()
+                    as i32
+                    - 2;
+                rect.w = fonts.width(&piece.text[range.clone()], piece.style).ceil() as i32 + 4;
+                (piece.text[range].to_owned(), vec![rect])
+            });
+            let mut before = at.checked_sub(1).map(|at| &line.pieces[at]);
+            let above = index.checked_sub(1).map(|index| &lines[index]);
+            if at == 0 {
+                before = above.and_then(|(line, ..)| line.pieces.last());
+            }
+            if at + 1 == line.pieces.len()
+                && broken(piece)
+                && let Some((next, next_left, next_offset)) = lines.get(index + 1)
+                && let Some(rest) = next.pieces.first().filter(|rest| is_word(rest))
+            {
+                text.pop();
+                text.push_str(&rest.text);
+                marks.push(mark(next, *next_left, *next_offset, rest));
+            } else if at == 0
+                && let Some((previous, previous_left, previous_offset)) = above
+                && let Some(head) = previous
+                    .pieces
+                    .last()
+                    .filter(|head| is_word(head) && broken(head))
+            {
+                text = format!("{}{text}", &head.text[..head.text.len() - 1]);
+                marks.insert(0, mark(previous, *previous_left, *previous_offset, head));
+                before = previous
+                    .pieces
+                    .len()
+                    .checked_sub(2)
+                    .map(|at| &previous.pieces[at]);
+            }
+            let starts_sentence = before.is_none_or(|piece| {
+                piece
+                    .text
+                    .trim_end_matches(['"', '\u{201d}', '\'', '\u{2019}', ')'])
+                    .ends_with(['.', '!', '?', ':'])
+            });
+            return Some(Pressed {
+                text,
+                part: piece.text.clone(),
+                marks,
+                starts_sentence,
+                side,
+            });
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +508,14 @@ pub(crate) fn render_page(
                     let dest = photo::fitted(rect, bitmap);
                     photo::draw(painter.frame, dest, bitmap, image.math);
                     layout.add(dest, Action::Image(image.src.clone()));
+                } else if let Some((_, tex)) = crate::content::parse_math_src(&image.src) {
+                    painter.label_fit(
+                        rect.x,
+                        rect.y + (rect.h - 18).max(0) / 2,
+                        &tex,
+                        rect.w,
+                        Style::ui(16, 400, SECONDARY),
+                    );
                 } else {
                     painter.frame.outline(rect, 0, 1, LINE, BG);
                 }
@@ -490,6 +668,7 @@ pub(crate) fn render_page(
             footnote(&mut painter, &mut layout, reader, *id, *page, images)
         }
         Overlay::Link(url) => link(&mut painter, &mut layout, url),
+        Overlay::Define(lookup) => define(&mut painter, &mut layout, reader, lookup, images),
         Overlay::Menu => {
             let mut actions = vec![
                 (
@@ -998,14 +1177,18 @@ fn footnote(
     let settings = Reading {
         size: 4,
         justify: false,
-        margin: 0,
+        // The widest margin setting, so the lines wrap inside the card.
+        margin: 2,
         ..reader.settings.clone()
     };
+    let margin = settings.margin();
+    // Room for the "Note 1" label above the first line.
+    const LABEL: i32 = 28;
     let article = Article {
         blocks: blocks.clone(),
         ..Article::default()
     };
-    let pages = paginate::paginate(&article, &mut p.gfx.fonts, &settings, 512);
+    let pages = paginate::paginate(&article, &mut p.gfx.fonts, &settings, 512 - LABEL);
     let page = page.min(pages.len() - 1);
     let content = &pages[page];
     let bottom = content
@@ -1017,11 +1200,19 @@ fn footnote(
         })
         .max()
         .unwrap_or(80);
-    let y = sheet(p, layout, (bottom + 30).clamp(140, 520));
-    p.uppercase(32, y + 6, &format!("Note {id}"));
+    let y = sheet(p, layout, (bottom + 30 + LABEL).clamp(140, 520));
+    p.uppercase(margin, y + 6, &format!("Note {id}"));
     for item in &content.items {
         if let Item::Line(line) = item {
-            draw_line(p, layout, line, 36, WIDTH - 72, y - 18, images);
+            draw_line(
+                p,
+                layout,
+                line,
+                margin,
+                WIDTH - 2 * margin,
+                y - 18 + LABEL,
+                images,
+            );
         }
     }
     if pages.len() > 1 {
@@ -1036,6 +1227,92 @@ fn footnote(
         );
         let next = if page + 1 < pages.len() { page + 1 } else { 0 };
         layout.add(Rect::new(530, height - 52, 102, 52), Action::Page(next));
+    }
+}
+
+/// The definition card. It takes the bottom of the screen unless that would
+/// hide the word, in which case it takes the top.
+fn define(
+    p: &mut Painter<'_>,
+    layout: &mut Layout,
+    reader: &Reader,
+    lookup: &Lookup,
+    images: &HashMap<String, Bitmap>,
+) {
+    for mark in &lookup.marks {
+        let rect = p.frame.screen_rect(*mark);
+        p.frame.invert_pixels(rect);
+    }
+    let settings = Reading {
+        size: 4,
+        justify: false,
+        // The widest margin setting, so the lines wrap inside the card.
+        margin: 2,
+        ..reader.settings.clone()
+    };
+    let margin = settings.margin();
+    let article = Article {
+        blocks: lookup.blocks.clone(),
+        ..Article::default()
+    };
+    // The card takes whichever side of the word has more room and is never
+    // taller than that room, so the word stays in view next to its meaning.
+    let screen = p.frame.logical_height();
+    let above = lookup.marks.iter().map(|mark| mark.y).min().unwrap_or(0) - 12;
+    let below = screen
+        - lookup
+            .marks
+            .iter()
+            .map(|mark| mark.y + mark.h)
+            .max()
+            .unwrap_or(0)
+        - 12;
+    let hides_word = above > below;
+    let room = above.max(below).clamp(150, 470);
+    let pages = paginate::paginate(&article, &mut p.gfx.fonts, &settings, room - 50);
+    let page = lookup.page.min(pages.len() - 1);
+    let content = &pages[page];
+    let bottom = content
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Line(line) => Some(line.y + line.height),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(80);
+    let height = (bottom + 44).clamp(150, room);
+    let (y, end) = if hides_word {
+        p.frame.occlude_photos(Rect::new(0, 0, WIDTH, height + 1));
+        p.frame.rect(Rect::new(0, 0, WIDTH, height), BG);
+        p.frame.rect(Rect::new(0, height - 2, WIDTH, 2), INK);
+        layout.hits.clear();
+        layout.add(
+            Rect::new(0, height + 24, WIDTH, screen - height - 24),
+            Action::Close,
+        );
+        (20, height)
+    } else {
+        (sheet(p, layout, height), screen)
+    };
+    for item in &content.items {
+        if let Item::Line(line) = item {
+            draw_line(p, layout, line, margin, WIDTH - 2 * margin, y - 18, images);
+        }
+    }
+    // The text is Wiktionary's, under a license that asks for its name.
+    p.label(margin, end - 30, "Wiktionary", 12, 400, SECONDARY);
+    if pages.len() > 1 {
+        p.right(
+            WIDTH - margin,
+            end - 32,
+            &format!("{} of {}", page + 1, pages.len()),
+            14,
+            400,
+            SECONDARY,
+        );
+        let next = if page + 1 < pages.len() { page + 1 } else { 0 };
+        layout.add(Rect::new(500, end - 56, 132, 54), Action::Page(next));
     }
 }
 

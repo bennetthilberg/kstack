@@ -23,6 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_target_fps(60);
     let state = store::read(&path).unwrap_or_default();
     let mut app = demo::app(state, DESIGN_WIDTH, DESIGN_HEIGHT, fixtures.as_deref());
+    app.dictionary =
+        kstack_core::dictionary::Dictionary::open(std::path::Path::new("out/dictionary.kdict"))
+            .ok();
     let mut pixels = vec![0; width * height];
     let mut touch: Option<((i32, i32), Instant)> = None;
     let mut dirty = true;

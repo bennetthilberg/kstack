@@ -1,4 +1,3 @@
-use crate::local;
 use kstack_core::{
     app::{App, Effect},
     content::{Article, Block, is_local_id},
@@ -14,9 +13,12 @@ use kstack_core::{
         components::Painter,
     },
 };
+pub(crate) use kstack_kindle::picture::path as picture_path;
 use kstack_kindle::{
     api::Client,
+    local, math,
     picture::{self, Size},
+    sync,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::{
@@ -63,6 +65,7 @@ enum Job {
     Photo(String),
     Follow(String),
     Expiry,
+    Sync,
 }
 
 enum Done {
@@ -77,11 +80,14 @@ enum Done {
     Linked(String, Outcome<Article>),
     Expiry(bool),
     Search(Request, Outcome<Batch>),
+    Imports(Vec<u64>),
 }
 
 enum Background {
     Thumbnail(String),
     Photo(String),
+    /// Fetch a picture into the cache without showing it.
+    Prefetch(String),
     DownloadPhotos {
         id: u64,
         urls: VecDeque<String>,
@@ -253,6 +259,7 @@ impl Live {
             batch: None,
             link_from: None,
         };
+        live.forget_missing_imports(app);
         if let Some(id) = open {
             live.open(id, app.library.connection == Connection::Online, false);
         }
@@ -951,6 +958,42 @@ impl Live {
         for tab in [Tab::Inbox, Tab::Saved, Tab::History] {
             self.queue_feed(tab, None, hide_media);
         }
+        let _ = self.jobs.send(Job::Sync);
+    }
+
+    /// Puts the imported articles back at the front of Saved after they change on disk.
+    fn reload_imports(&mut self, app: &mut App) {
+        self.imports = local::rows();
+        let saved = &mut app.library.lists[Tab::Saved as usize];
+        saved.retain(|item| !is_local_id(item.id));
+        saved.splice(0..0, self.imports.iter().cloned());
+        for item in saved.iter_mut().take(self.imports.len()) {
+            if let Some(state) = app.state.posts.get(&item.id) {
+                item.fraction = item.fraction.max(state.fraction);
+                item.finished |= state.finished;
+            }
+        }
+        self.forget_missing_imports(app);
+    }
+
+    /// Drops the History rows and reading state of imported articles whose
+    /// files are gone. Such a row would open nothing.
+    fn forget_missing_imports(&mut self, app: &mut App) {
+        let reading = app.reader.as_ref().map(|reader| reader.article.id);
+        let gone = |id: u64| {
+            is_local_id(id) && reading != Some(id) && !self.imports.iter().any(|item| item.id == id)
+        };
+        for list in &mut app.library.lists {
+            list.retain(|item| !gone(item.id));
+        }
+        app.state.posts.retain(|id, _| !gone(*id));
+        let history = &self.feeds[Tab::History as usize];
+        if history.items.iter().any(|item| gone(item.id)) {
+            let mut kept = history.clone();
+            kept.items.retain(|item| !gone(item.id));
+            let _ = store::write(&feed_path(Tab::History), &kept);
+            self.feeds[Tab::History as usize] = kept;
+        }
     }
 
     fn open_auth(&mut self) {
@@ -1029,6 +1072,8 @@ impl Live {
                 }
                 Done::Expiry(expiring) => app.library.session_expiring = expiring,
                 Done::Session(Ok(false)) => {
+                    // Articles from the owner's site do not need a Substack account.
+                    let _ = self.jobs.send(Job::Sync);
                     self.signed_in = false;
                     app.library.account_label = None;
                     app.library.session_expiring = false;
@@ -1172,6 +1217,16 @@ impl Live {
                 Done::Image(src, image) => {
                     app.images.insert(src, image);
                 }
+                Done::Imports(ids) => {
+                    self.reload_imports(app);
+                    let reading = app.reader.as_ref().map(|reader| reader.article.id);
+                    for id in ids {
+                        // Leave the open article alone; it reloads the next time it is opened.
+                        if reading != Some(id) {
+                            app.articles.remove(&id);
+                        }
+                    }
+                }
                 Done::Download(id, download) => {
                     self.pending_downloads.remove(&id);
                     if download {
@@ -1297,6 +1352,13 @@ fn cache_worker(requests: Receiver<OpenRequest>, jobs: Sender<Job>, done: Sender
                     done.send(Done::Image(src, bitmap))
                         .map_err(io::Error::other)?;
                 }
+                // Articles synced from the site keep their pictures as web addresses.
+                for url in photo_urls(&article, 40).into_iter().rev() {
+                    if url.starts_with("https://") {
+                        photos.retain(|(queued, _)| queued != &url);
+                        photos.push_front((url, online));
+                    }
+                }
                 Ok(article)
             });
             if done
@@ -1313,6 +1375,11 @@ fn cache_worker(requests: Receiver<OpenRequest>, jobs: Sender<Job>, done: Sender
         }
         match store::read::<Article>(&post_path(id)) {
             Ok(article) if !refresh_preview || !article.is_preview() => {
+                for (src, bitmap) in math::load_cached_bitmaps(&article) {
+                    if done.send(Done::Image(src, bitmap)).is_err() {
+                        break;
+                    }
+                }
                 for url in photo_urls(&article, 12).into_iter().rev() {
                     photos.retain(|(queued, _)| queued != &url);
                     photos.push_front((url, online));
@@ -1361,6 +1428,7 @@ fn photo_urls(article: &Article, limit: usize) -> Vec<String> {
                 None
             }
         }))
+        .filter(|photo| photo.src.starts_with("https://"))
         .take(limit)
         .map(|photo| photo.src.clone())
         .collect()
@@ -1433,7 +1501,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                         })
                         .or_else(|error| cached.ok_or(error)),
                 };
-                let article = match result {
+                let mut article = match result {
                     Ok(article) => article,
                     Err(error) => {
                         if done.send(Done::Article(id, download, Err(error))).is_err() {
@@ -1442,6 +1510,16 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                         continue;
                     }
                 };
+                let (math_changed, math_bitmaps) =
+                    math::resolve_substack_article(&mut client, &mut article, true);
+                if math_changed {
+                    let _ = store::write(&post_path(id), &article);
+                }
+                for (src, bitmap) in math_bitmaps {
+                    if done.send(Done::Image(src, bitmap)).is_err() {
+                        break;
+                    }
+                }
                 let urls = photo_urls(
                     &article,
                     if !images {
@@ -1558,6 +1636,15 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 queue_photo(&mut background, url);
                 continue;
             }
+            Job::Sync => {
+                let mut changes = sync::Changes::default();
+                let _ = sync::run(&mut client, &mut changes);
+                background.extend(changes.photos.into_iter().map(Background::Prefetch));
+                if changes.articles.is_empty() {
+                    continue;
+                }
+                Done::Imports(changes.articles)
+            }
             Job::Comments(id, host) => {
                 let result = host.and_then(|host| client.public_json(
                     &format!("https://{host}/api/v1/post/{id}/comments?all_comments=true&sort=best_first")).ok())
@@ -1624,6 +1711,16 @@ fn fetch_background(
             true,
         )
         .is_none_or(|image| done.send(Done::Image(url, image)).is_ok()),
+        Background::Prefetch(url) => {
+            picture::fetch(
+                client,
+                &url,
+                &picture_path(&url, "img"),
+                Size::Preview,
+                true,
+            );
+            true
+        }
         Background::DownloadPhotos {
             id,
             mut urls,
@@ -1936,14 +2033,6 @@ fn prune_images() {
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-pub(crate) fn picture_path(src: &str, folder: &str) -> PathBuf {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    src.hash(&mut hash);
-    let folder = Path::new(BASE).join("data").join(folder);
-    folder.join(format!("{:016x}.png", hash.finish()))
 }
 
 struct Handoff {

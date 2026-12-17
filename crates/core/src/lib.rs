@@ -2,6 +2,7 @@ pub mod app;
 
 pub mod content;
 pub mod demo;
+pub mod dictionary;
 pub mod feed;
 
 pub mod gfx;

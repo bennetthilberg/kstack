@@ -399,3 +399,269 @@ fn paginates_local_substack_samples_without_vertical_overflow() {
         }
     }
 }
+
+/// Writes a one-block dictionary in the format `scripts/build-dictionary.py` produces.
+fn dictionary_file(name: &str, key: &str, lines: &str) -> PathBuf {
+    let text = format!("K\t{key}\n{lines}\n");
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(text.as_bytes(), 6);
+    let mut file = b"KDICT\x01\0\0".to_vec();
+    file.extend(1u32.to_le_bytes());
+    file.extend((20 + packed.len() as u64).to_le_bytes());
+    file.extend(&packed);
+    file.extend(20u64.to_le_bytes());
+    file.extend((packed.len() as u32).to_le_bytes());
+    file.extend((key.len() as u16).to_le_bytes());
+    file.extend(key.as_bytes());
+    let path = std::env::temp_dir().join(format!("kstack-{}-{name}.kdict", std::process::id()));
+    std::fs::write(&path, file).unwrap();
+    path
+}
+
+#[test]
+fn holding_a_word_defines_it_and_a_tap_on_the_page_closes_the_card() {
+    use kstack_core::dictionary::{self, Dictionary};
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.open(2);
+    app.render();
+    let (point, pressed) = (200..700)
+        .step_by(10)
+        .flat_map(|y| (100..500).step_by(20).map(move |x| (x, y)))
+        .find_map(|point| {
+            reader::word_at(
+                app.reader.as_ref().unwrap(),
+                point.0,
+                point.1,
+                &mut app.gfx.fonts,
+            )
+            .filter(|pressed| pressed.text.len() > 5)
+            .map(|pressed| (point, pressed))
+        })
+        .expect("The sample page has words.");
+    let word = dictionary::clean(&pressed.text);
+    let path = dictionary_file(
+        "hold",
+        &word.to_lowercase(),
+        &format!(
+            "H\t{word}\tnoun\t/tɛst/\nS\tA meaning made up for this test.{}",
+            "\nS\tAnother meaning, long enough that five of them cannot share one card with the first, so the definition needs a second page.".repeat(5)
+        ),
+    );
+    let before = app.frame.pixels.clone();
+
+    // Without a dictionary file a long press is an ordinary tap, as it always was.
+    assert!(!app.define_at(point));
+
+    app.dictionary = Some(Dictionary::open(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    // Holding where there is no word does nothing: no card, and no page turn
+    // for a finger that just missed. A quick tap there still turns the page.
+    assert!(!app.define_at((2, 2)));
+    let page = app.reader.as_ref().unwrap().page;
+    let gap = (WIDTH - 3, 300);
+    assert!(
+        reader::word_at(
+            app.reader.as_ref().unwrap(),
+            gap.0,
+            gap.1,
+            &mut app.gfx.fonts
+        )
+        .is_none()
+    );
+    app.gesture(gap, gap, Duration::from_millis(600));
+    assert_eq!(app.reader.as_ref().unwrap().page, page);
+    assert!(matches!(
+        app.reader.as_ref().unwrap().overlay,
+        Overlay::None
+    ));
+    app.gesture(gap, gap, Duration::from_millis(80));
+    assert_eq!(app.reader.as_ref().unwrap().page, page + 1);
+    app.turn(false);
+    assert_eq!(app.reader.as_ref().unwrap().page, page);
+    app.render();
+    assert_eq!(
+        app.gesture(point, point, Duration::from_millis(600)),
+        Effect::None
+    );
+    let Overlay::Define(lookup) = &app.reader.as_ref().unwrap().overlay else {
+        panic!("Holding a word opens its definition.");
+    };
+    assert_eq!(lookup.word, word);
+    assert!(format!("{:?}", lookup.blocks).contains("made up for this test"));
+    let mark = lookup.marks[0];
+    assert!(mark.contains(point.0, point.1));
+    app.render();
+    assert_ne!(app.frame.pixels, before);
+
+    // Sideways swipes turn the card's pages and stop at either end.
+    let page = |app: &kstack_core::app::App| match &app.reader.as_ref().unwrap().overlay {
+        Overlay::Define(lookup) => lookup.page,
+        _ => panic!("The card stays open."),
+    };
+    let card = if mark.y < 400 { 700 } else { 100 };
+    let quick = Duration::from_millis(120);
+    app.gesture((500, card), (200, card), quick);
+    assert_eq!(page(&app), 1);
+    app.render();
+    let last = app.frame.pixels.clone();
+    app.gesture((500, card), (200, card), quick);
+    app.render();
+    assert_eq!(app.frame.pixels, last);
+    app.gesture((200, card), (500, card), quick);
+    app.gesture((200, card), (500, card), quick);
+    assert_eq!(page(&app), 0);
+    app.render();
+
+    // A second hold while the card is open does not stack another one.
+    assert!(!app.define_at(point));
+    // The card never covers the word, so tapping the word is tapping outside it.
+    app.gesture(point, point, Duration::from_millis(80));
+    assert!(matches!(
+        app.reader.as_ref().unwrap().overlay,
+        Overlay::None
+    ));
+    app.render();
+    assert_eq!(app.frame.pixels, before);
+}
+
+#[test]
+fn a_word_split_by_a_line_break_is_looked_up_whole() {
+    let mut fonts = Fonts::default();
+    let article = Article {
+        blocks: vec![Block::Paragraph(vec![Span {
+            text: "Bureaucratization ".repeat(40),
+            ..Span::default()
+        }])],
+        ..Article::default()
+    };
+    let settings = Reading {
+        size: 9,
+        ..Reading::default()
+    };
+    let pages = paginate::paginate(&article, &mut fonts, &settings, 840);
+    let mut gfx = kstack_core::ui::Graphics::default();
+    let mut page = reader::Reader::new(article, settings, Position::default(), &mut gfx, 840);
+    page.pages = pages;
+    page.page = 0;
+    let mut halves = 0;
+    for y in (0..840).step_by(8) {
+        for x in (0..WIDTH).step_by(8) {
+            let Some(pressed) = reader::word_at(&page, x, y, &mut fonts) else {
+                continue;
+            };
+            assert_eq!(pressed.text, "Bureaucratization", "at {x},{y}");
+            if pressed.marks.len() == 2 {
+                halves += 1;
+                assert_ne!(pressed.part, pressed.text);
+                assert!(pressed.marks[0].y < pressed.marks[1].y);
+            }
+        }
+    }
+    assert!(halves > 0, "The sample should hyphenate at this size.");
+}
+
+#[test]
+fn a_dash_or_slash_splits_what_was_pressed_into_its_two_words() {
+    let mut fonts = Fonts::default();
+    let article = Article {
+        blocks: vec![Block::Paragraph(vec![Span {
+            text: "elephant\u{2014}giraffe and/or \u{2014}".into(),
+            ..Span::default()
+        }])],
+        ..Article::default()
+    };
+    let settings = Reading::default();
+    let pages = paginate::paginate(&article, &mut fonts, &settings, 840);
+    let mut gfx = kstack_core::ui::Graphics::default();
+    let mut page = reader::Reader::new(article, settings, Position::default(), &mut gfx, 840);
+    page.pages = pages;
+    page.page = 0;
+    let mut seen = Vec::new();
+    for x in (0..WIDTH).step_by(3) {
+        for y in (0..200).step_by(8) {
+            let Some(pressed) = reader::word_at(&page, x, y, &mut fonts) else {
+                continue;
+            };
+            // A dash on its own is not a word.
+            assert_ne!(pressed.text, "\u{2014}");
+            let (side, marks) = pressed
+                .side
+                .unwrap_or((pressed.text.clone(), pressed.marks.clone()));
+            // The side's mark lies inside the mark for the whole text.
+            let (whole, part) = (pressed.marks[0], marks[0]);
+            assert!(part.x >= whole.x && part.x + part.w <= whole.x + whole.w + 1);
+            if seen.last() != Some(&(pressed.text.clone(), side.clone())) {
+                seen.push((pressed.text, side));
+            }
+        }
+    }
+    let seen: Vec<(&str, &str)> = seen.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    assert_eq!(
+        seen,
+        [
+            ("elephant\u{2014}giraffe", "elephant"),
+            ("elephant\u{2014}giraffe", "giraffe"),
+            ("and/or", "and"),
+            ("and/or", "or"),
+        ]
+    );
+}
+
+#[test]
+fn a_long_definition_never_covers_the_word_wherever_it_is_on_the_page() {
+    use kstack_core::dictionary::Dictionary;
+    let mut app = demo::app(State::default(), DESIGN_WIDTH, DESIGN_HEIGHT, None);
+    app.open(2);
+    let article = Article {
+        blocks: vec![Block::Paragraph(vec![Span {
+            text: "Bureaucratization ".repeat(300),
+            ..Span::default()
+        }])],
+        ..Article::default()
+    };
+    let reader = app.reader.as_mut().unwrap();
+    reader.pages = paginate::paginate(&article, &mut app.gfx.fonts, &reader.settings, 840);
+    reader.page = 0;
+    app.render();
+    let path = dictionary_file(
+        "room",
+        "bureaucratization",
+        &format!(
+            "H\tbureaucratization\tnoun\t\n{}",
+            "S\tA meaning long enough that a handful of them fill the tallest card there is, and then some.\n".repeat(5).trim_end()
+        ),
+    );
+    app.dictionary = Some(Dictionary::open(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    let mut rows = 0;
+    for y in (30..800).step_by(14) {
+        // Tapping outside the card closes it, so a tap on any corner of the
+        // word's highlight must close it too.
+        for corner in 0..2 {
+            if !app.define_at((300, y)) {
+                continue;
+            }
+            rows += 1;
+            app.render();
+            let Overlay::Define(lookup) = &app.reader.as_ref().unwrap().overlay else {
+                panic!("The card is open.");
+            };
+            let mark = if corner == 0 {
+                lookup.marks[0]
+            } else {
+                *lookup.marks.last().unwrap()
+            };
+            let point = if corner == 0 {
+                (mark.x + 2, mark.y + 1)
+            } else {
+                (mark.x + mark.w - 3, mark.y + mark.h - 2)
+            };
+            app.gesture(point, point, Duration::from_millis(80));
+            assert!(
+                matches!(app.reader.as_ref().unwrap().overlay, Overlay::None),
+                "The card covers the word at y {y}."
+            );
+            app.render();
+        }
+    }
+    assert!(rows > 30, "The page should be full of words.");
+}

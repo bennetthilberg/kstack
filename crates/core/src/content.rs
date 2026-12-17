@@ -1,5 +1,5 @@
 use ego_tree::NodeRef;
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use scraper::{ElementRef, Html, Node, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -199,6 +199,50 @@ pub fn is_local_id(id: u64) -> bool {
     id >= 1 << 63
 }
 
+pub const MATH_INLINE_PREFIX: &str = "math:inline:";
+pub const MATH_DISPLAY_PREFIX: &str = "math:display:";
+
+pub fn math_src(display: bool, expression: &str) -> String {
+    let prefix = if display {
+        MATH_DISPLAY_PREFIX
+    } else {
+        MATH_INLINE_PREFIX
+    };
+    format!(
+        "{prefix}{}",
+        utf8_percent_encode(expression.trim(), NON_ALPHANUMERIC)
+    )
+}
+
+pub fn parse_math_src(src: &str) -> Option<(bool, String)> {
+    let (display, encoded) = if let Some(rest) = src.strip_prefix(MATH_DISPLAY_PREFIX) {
+        (true, rest)
+    } else {
+        (false, src.strip_prefix(MATH_INLINE_PREFIX)?)
+    };
+    let expression = percent_decode_str(encoded).decode_utf8().ok()?.into_owned();
+    if expression.is_empty() {
+        None
+    } else {
+        Some((display, expression))
+    }
+}
+
+fn math_expression(element: ElementRef<'_>) -> Option<String> {
+    let data = metadata(element);
+    let raw = data
+        .get("persistentExpression")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| element.text().collect::<String>());
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 pub fn parse(html: &str) -> (Vec<Block>, BTreeMap<u32, Vec<Block>>) {
     let doc = Html::parse_fragment(html);
     let mut parser = Parser::default();
@@ -279,6 +323,28 @@ impl Inline {
         self.spans.push(styled);
     }
 
+    fn equation(&mut self, expression: &str, style: &Span) {
+        if self.needs_space {
+            if let Some(last) = self.spans.last_mut().filter(|span| span.equation.is_none()) {
+                last.text.push(' ');
+            } else {
+                let mut space = style.clone();
+                space.text = " ".into();
+                self.spans.push(space);
+            }
+            self.needs_space = false;
+        }
+        let mut styled = style.clone();
+        styled.text = expression.to_owned();
+        styled.equation = Some(Equation {
+            src: math_src(false, expression),
+            width: 0,
+            height: 0,
+            baseline: 0,
+        });
+        self.spans.push(styled);
+    }
+
     fn node(&mut self, node: NodeRef<'_, Node>, style: &Span) {
         match node.value() {
             Node::Text(text) => self.text(text, style),
@@ -316,12 +382,11 @@ impl Inline {
                     {
                         self.text(&format!("@{}", name.trim_start_matches('@')), &style);
                     }
-                } else if is_class(element, &["latex-inline"]) {
-                    let data = metadata(element);
-                    if let Some(expression) =
-                        data.get("persistentExpression").and_then(Value::as_str)
-                    {
-                        self.text(expression, &style);
+                } else if is_class(element, &["latex-inline"])
+                    || (element.value().name() == "span" && is_class(element, &["math"]))
+                {
+                    if let Some(expression) = math_expression(element) {
+                        self.equation(&expression, &style);
                     }
                 } else {
                     for child in element.children() {
@@ -410,20 +475,15 @@ impl Parser {
             out.push(Block::PullQuote(inline(element)));
         } else if is_class(element, &["callout-block"]) {
             out.push(Block::Quote(inline(element)));
-        } else if is_class(element, &["latex-rendered"]) {
-            let data = metadata(element);
-            if let Some(expression) = data.get("persistentExpression").and_then(Value::as_str) {
+        } else if is_class(element, &["latex-rendered"])
+            || (name == "div" && is_class(element, &["math"]))
+        {
+            if let Some(expression) = math_expression(element) {
                 out.push(Block::Image(Image {
-                    src: format!(
-                        "https://substack.com/api/v1/latex/jpeg?expression={}",
-                        utf8_percent_encode(expression, NON_ALPHANUMERIC)
-                    ),
-                    width: 600,
-                    height: 140,
-                    caption: vec![Span {
-                        text: expression.into(),
-                        ..Span::default()
-                    }],
+                    src: math_src(true, &expression),
+                    width: 0,
+                    height: 0,
+                    caption: Vec::new(),
                     math: true,
                 }));
             }
@@ -521,7 +581,7 @@ impl Parser {
             match name {
                 "p" => {
                     if element
-                        .select(&selector("img, .latex-rendered"))
+                        .select(&selector("img, .latex-rendered, div.math"))
                         .next()
                         .is_some()
                     {
@@ -536,7 +596,7 @@ impl Parser {
                 }
                 "pre" => out.push(Block::Code(element.text().collect::<String>())),
                 "hr" => out.push(Block::Rule),
-                "ul" | "ol" => list(element, 0, out),
+                "ul" | "ol" => self.list(element, 0, out),
                 "table" => {
                     let rows = element
                         .select(&selector("tr"))
@@ -552,6 +612,88 @@ impl Parser {
                 }
                 _ => self.children(element, out),
             }
+        }
+    }
+    fn list(&mut self, element: ElementRef<'_>, depth: u8, out: &mut Vec<Block>) {
+        let start = element
+            .attr("start")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(1);
+        for (index, child) in element
+            .child_elements()
+            .filter(|child| child.value().name() == "li")
+            .enumerate()
+        {
+            let mut marker = if element.value().name() == "ol" {
+                format!("{}.", start + index)
+            } else {
+                "•".into()
+            };
+            let mut text = Inline::default();
+            let mut emitted_any = false;
+            let flush = |text: &mut Inline,
+                         marker: &mut String,
+                         emitted_any: &mut bool,
+                         out: &mut Vec<Block>| {
+                let spans = text.take();
+                if !spans.is_empty() {
+                    out.push(Block::ListItem {
+                        depth,
+                        marker: std::mem::take(marker),
+                        spans,
+                    });
+                    *emitted_any = true;
+                }
+            };
+            for node in child.children() {
+                if let Some(el) = ElementRef::wrap(node) {
+                    let tag = el.value().name();
+                    if matches!(tag, "ol" | "ul") {
+                        flush(&mut text, &mut marker, &mut emitted_any, out);
+                        self.list(el, depth.saturating_add(1), out);
+                        continue;
+                    }
+                    if is_class(el, &["latex-rendered"])
+                        || (tag == "div" && is_class(el, &["math"]))
+                        || matches!(
+                            tag,
+                            "figure" | "img" | "pre" | "blockquote" | "table" | "hr"
+                        )
+                    {
+                        flush(&mut text, &mut marker, &mut emitted_any, out);
+                        self.element(el, out);
+                        emitted_any = true;
+                        continue;
+                    }
+                    if tag == "p" {
+                        if el
+                            .select(&selector("img, .latex-rendered, div.math"))
+                            .next()
+                            .is_some()
+                        {
+                            flush(&mut text, &mut marker, &mut emitted_any, out);
+                            self.children(el, out);
+                            emitted_any = true;
+                            continue;
+                        }
+                        if emitted_any || !text.spans.is_empty() {
+                            flush(&mut text, &mut marker, &mut emitted_any, out);
+                            let spans = inline(el);
+                            if !spans.is_empty() {
+                                out.push(Block::ListItem {
+                                    depth,
+                                    marker: std::mem::take(&mut marker),
+                                    spans,
+                                });
+                                emitted_any = true;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                text.node(node, &Span::default());
+            }
+            flush(&mut text, &mut marker, &mut emitted_any, out);
         }
     }
 }
@@ -588,39 +730,40 @@ fn add_image(element: ElementRef<'_>, caption: Vec<Span>, out: &mut Vec<Block>) 
     }));
 }
 
-fn list(element: ElementRef<'_>, depth: u8, out: &mut Vec<Block>) {
-    let start = element
-        .attr("start")
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(1);
-    for (index, child) in element
-        .child_elements()
-        .filter(|child| child.value().name() == "li")
-        .enumerate()
-    {
-        let mut text = Inline::default();
-        let mut nested = Vec::new();
-        for node in child.children() {
-            if let Some(element) = ElementRef::wrap(node)
-                .filter(|element| matches!(element.value().name(), "ol" | "ul"))
-            {
-                nested.push(element);
-            } else {
-                text.node(node, &Span::default());
-            }
-        }
-        let marker = if element.value().name() == "ol" {
-            format!("{}.", start + index)
-        } else {
-            "•".into()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_inline_and_display_math_including_inside_lists() {
+        let html = r#"
+            <p>See <span class="latex-inline" data-attrs='{"persistentExpression":"x^2"}'>x^2</span> here.</p>
+            <ul>
+                <li>First: <div class="latex-rendered" data-attrs='{"persistentExpression":"a + b = c"}'></div></li>
+            </ul>
+        "#;
+        let (blocks, _) = parse(html);
+        assert_eq!(blocks.len(), 3);
+        let Block::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
         };
-        out.push(Block::ListItem {
-            depth,
-            marker,
-            spans: text.spans,
-        });
-        for element in nested {
-            list(element, depth.saturating_add(1), out);
-        }
+        assert_eq!(spans[0].text, "See ");
+        assert_eq!(spans[1].text, "x^2");
+        assert_eq!(
+            spans[1]
+                .equation
+                .as_ref()
+                .and_then(|eq| parse_math_src(&eq.src)),
+            Some((false, "x^2".into()))
+        );
+        assert_eq!(spans[2].text, " here.");
+
+        assert!(matches!(&blocks[1], Block::ListItem { depth: 0, .. }));
+        let Block::Image(img) = &blocks[2] else {
+            panic!("expected display math block after list item text");
+        };
+        assert!(img.math);
+        assert!(img.caption.is_empty());
+        assert_eq!(parse_math_src(&img.src), Some((true, "a + b = c".into())));
     }
 }

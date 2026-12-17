@@ -223,7 +223,11 @@ fn tokens(spans: &[Span], mut style: impl FnMut(&Span) -> Style, preserve: bool)
     let mut space = String::new();
     for span in spans {
         let style = style(span);
-        if let Some(equation) = &span.equation {
+        if let Some(equation) = span
+            .equation
+            .as_ref()
+            .filter(|equation| equation.width > 0 && equation.height > 0)
+        {
             words.push_back(Word {
                 text: span.text.clone(),
                 style,
@@ -1041,20 +1045,25 @@ impl Builder<'_> {
 
     fn image(&mut self, image: &Image) {
         let max_height = (self.bottom - self.top) * 3 / 5;
-        let (width, height) = if image.math && image.src.starts_with("local:") {
-            let scale = (f32::from(self.settings.size()) / 22.0)
-                .min(self.width as f32 / image.width.max(1) as f32)
-                .min(max_height as f32 / image.height.max(1) as f32);
-            (
-                (image.width as f32 * scale).round().max(1.0) as i32,
-                (image.height as f32 * scale).round().max(1.0) as i32,
-            )
-        } else {
-            let height = ((self.width as u64 * u64::from(image.height))
-                / u64::from(image.width.max(1)))
-            .clamp(48, max_height as u64) as i32;
-            (self.width, height)
-        };
+        let (width, height) =
+            if image.math && (image.src.starts_with("local:") || image.src.starts_with("math")) {
+                if image.width == 0 || image.height == 0 {
+                    (self.width, 48)
+                } else {
+                    let scale = (f32::from(self.settings.size()) / 22.0)
+                        .min(self.width as f32 / image.width.max(1) as f32)
+                        .min(max_height as f32 / image.height.max(1) as f32);
+                    (
+                        (image.width as f32 * scale).round().max(1.0) as i32,
+                        (image.height as f32 * scale).round().max(1.0) as i32,
+                    )
+                }
+            } else {
+                let height = ((self.width as u64 * u64::from(image.height))
+                    / u64::from(image.width.max(1)))
+                .clamp(48, max_height as u64) as i32;
+                (self.width, height)
+            };
         let words = tokens(&image.caption, |_| Style::ui(15, 400, SECONDARY), false);
         let mut caption = wrap(self.fonts, words, self.width, 21, false, true, false);
         caption.truncate(4);

@@ -9,6 +9,7 @@ use crate::{
 use kstack_core::{
     app::{App, Effect, Feedback, PreparedPage},
     demo,
+    dictionary::Dictionary,
     gfx::Rect,
     model::Connection,
     store,
@@ -27,11 +28,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DATA: &str = "/mnt/us/kstack/data";
 const PHOTO_REFRESH: Duration = Duration::from_millis(145);
 
+const WORD_HOLD: Duration = Duration::from_millis(450);
+
 struct Finger {
     start: (i32, i32),
     last: (i32, i32),
     down: Instant,
     panning: bool,
+    /// The finger has strayed too far to be holding one word.
+    moved: bool,
 }
 
 impl Finger {
@@ -165,6 +170,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
     } else {
         demo::prepare(state, fb.width, fb.height, None)
     };
+    app.dictionary = Dictionary::open(Path::new("/mnt/us/kstack/dictionary.kdict")).ok();
     let mut cover = ScreenCover::new()?;
     app.kindle_quick_settings = cover.supports_quick_settings();
     let faces = app.gfx.fonts.load_device_faces(
@@ -356,6 +362,7 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     last: position,
                     down: started,
                     panning: false,
+                    moved: false,
                 });
                 let showing_auth = live.as_mut().is_some_and(|live| {
                     live.touch();
@@ -392,6 +399,10 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
             Some(Touch::Move(x, y)) => {
                 let end = logical(&app, x, y);
                 if let Some(touch) = &mut finger {
+                    touch.moved |= (end.0 - touch.start.0)
+                        .abs()
+                        .max((end.1 - touch.start.1).abs())
+                        > 12;
                     if app.viewing_photo() && !live.as_ref().is_some_and(Live::showing_auth) {
                         photo_updates.dirty |= touch.pan_photo(&mut app, end);
                         photo_updates.draw(&mut app, &mut fb, false)?;
@@ -631,7 +642,32 @@ pub fn run(framebuffer_state: &Path, online: bool) -> Result<()> {
                     previous.is_some() || current.is_some() || (!was_search && !app.search.active);
             }
             None => {
-                if finger.is_none() && prepare_after.is_some_and(|time| Instant::now() >= time) {
+                // Holding still on a word shows its definition while the
+                // finger is down, as the stock reader does.
+                let holding = finger
+                    .as_ref()
+                    .is_some_and(|touch| !touch.moved && touch.down.elapsed() >= WORD_HOLD);
+                if holding
+                    && !live.as_ref().is_some_and(Live::showing_auth)
+                    && let Some(touch) = finger.as_mut()
+                {
+                    // One try per press, whether or not a word was there.
+                    touch.moved = true;
+                    if app.define_at(touch.start) {
+                        // Lifting the finger now must not count as a tap.
+                        finger = None;
+                        next_page = None;
+                        refresh(
+                            &mut app,
+                            &mut fb,
+                            Refresh::Ui,
+                            feedback.take().map(|(rect, _)| rect),
+                            live.as_mut(),
+                        )?;
+                    }
+                } else if finger.is_none()
+                    && prepare_after.is_some_and(|time| Instant::now() >= time)
+                {
                     prepare_after = None;
                     next_page = app.prepare_next_page();
                 } else {

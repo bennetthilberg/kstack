@@ -48,6 +48,8 @@ In 0.1.8, imported Markdown articles appear under Saved and work offline. The Ki
 
 In 0.1.9, table cells wrap and keep their text styles. The reader repeats column headings on each page of a table. The Kindle test opened an imported article offline and resumed on the same page of a four-column table.
 
+In 0.1.10, holding a word shows its definition from an offline Wiktionary file, and kstack pulls articles from a site you run yourself. On the Kindle, the card opened while the finger was still down, including with a finger that wobbled by a few pixels. It stayed clear of the word at the top, middle, and bottom of the page. Lookups of possessives, contractions, abbreviations, words split by a line break, and words joined by a dash all found the right entry, and a made-up word showed “No definition found.” Two articles added on the site appeared under Saved after a launch with Wi-Fi on, and one removed on the site disappeared on the next sync. The footnote card also wraps inside its margins again.
+
 Use the [in-place update instructions](../README.md#install) if KPM rejects the local package while kstack is already installed. A real uninstall clears the Substack session and keeps the local reading data.
 
 The reader uses driver dark by default. The Diagnostics screen lets you switch to software dark. Use the display test to compare the two modes on the panel.

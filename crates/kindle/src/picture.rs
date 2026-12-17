@@ -2,7 +2,11 @@ use crate::api::Client;
 use image::{DynamicImage, GrayImage};
 use kstack_core::gfx::Bitmap;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use std::{fs, io::Cursor, path::Path};
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 use url::Url;
 
 #[derive(Clone, Copy)]
@@ -15,6 +19,16 @@ pub enum Size {
 const DETAIL_WIDTH: u32 = 2560;
 const DETAIL_HEIGHT: u32 = 3200;
 const CDN: &str = "https://substackcdn.com/image/fetch";
+
+/// Where the cached copy of a picture lives. `folder` is "img", "thumb", or "detail".
+pub fn path(src: &str, folder: &str) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    src.hash(&mut hash);
+    Path::new("/mnt/us/kstack/data")
+        .join(folder)
+        .join(format!("{:016x}.png", hash.finish()))
+}
 
 pub fn cached(path: &Path) -> Option<Bitmap> {
     let bitmap = Bitmap::png(&fs::read(path).ok()?).ok()?;

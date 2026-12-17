@@ -1,5 +1,6 @@
 use crate::{
     content::Article,
+    dictionary::{self, Dictionary},
     gfx::{Bitmap, Frame, Rect, Theme},
     model::{Connection, Library, ListItem, Menu, Tab},
     paginate::Position,
@@ -17,6 +18,9 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// How long a finger rests on a word before it counts as asking for its meaning.
+const HOLD: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -72,6 +76,8 @@ pub struct App {
     pub quantize: bool,
     pub driver_dark: bool,
     pub kindle_quick_settings: bool,
+    /// The offline dictionary, when its file is installed.
+    pub dictionary: Option<Dictionary>,
     layout: Layout,
     pinned: Option<Position>,
     last_page_at: Instant,
@@ -94,6 +100,7 @@ impl App {
             quantize: true,
             driver_dark: false,
             kindle_quick_settings: false,
+            dictionary: None,
             layout: Layout::Library(library::Layout::default()),
             pinned: None,
             last_page_at: Instant::now(),
@@ -502,6 +509,28 @@ impl App {
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
         let axis = if dx.abs() >= dy.abs() { dx } else { dy };
         let swipe = axis.abs() >= 40 && elapsed <= Duration::from_millis(700);
+        let held = elapsed >= HOLD && dx.abs().max(dy.abs()) <= 12;
+        if held && matches!(self.layout, Layout::Reader(_)) {
+            if self.define_at(start) {
+                return Effect::None;
+            }
+            // A hold that just missed a word must not turn the page instead.
+            // Held presses on links, notes, and pictures still count as taps.
+            let plain = self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| matches!(reader.overlay, Overlay::None));
+            if plain
+                && self.dictionary.is_some()
+                && let Layout::Reader(layout) = &self.layout
+                && matches!(
+                    layout.at(end.0, end.1),
+                    Some(reader::Action::Next | reader::Action::Previous)
+                )
+            {
+                return Effect::None;
+            }
+        }
         match &self.layout {
             Layout::Library(layout) => {
                 if axis.abs() >= 40 {
@@ -536,6 +565,24 @@ impl App {
                     }
                     return Effect::None;
                 }
+                if swipe
+                    && dx.abs() >= dy.abs()
+                    && let Some(reader) = self.reader.as_mut()
+                    && let Overlay::Define(lookup) = &mut reader.overlay
+                {
+                    // A sideways swipe turns the definition's pages, the way
+                    // it turns the article's. The page label is only a tap
+                    // target when there is a page to go to.
+                    let more = layout.hits.iter().any(|(_, action)| {
+                        matches!(action, reader::Action::Page(next) if *next > lookup.page)
+                    });
+                    if dx > 0 {
+                        lookup.page = lookup.page.saturating_sub(1);
+                    } else if more {
+                        lookup.page += 1;
+                    }
+                    return Effect::None;
+                }
                 if swipe {
                     let close = self.reader.as_ref().is_some_and(|reader| {
                         matches!(
@@ -543,6 +590,7 @@ impl App {
                             Overlay::Appearance(_)
                                 | Overlay::Footnote { .. }
                                 | Overlay::Link(_)
+                                | Overlay::Define(_)
                                 | Overlay::Menu
                         )
                     });
@@ -750,6 +798,47 @@ impl App {
         request.map_or(Effect::None, Effect::Search)
     }
 
+    /// Opens the definition of the word at a point on the page. Returns
+    /// false when there is no word there, or a card or menu is already open.
+    pub fn define_at(&mut self, at: (i32, i32)) -> bool {
+        // Only on a reading page. The library has its own long press.
+        if !matches!(self.layout, Layout::Reader(_)) {
+            return false;
+        }
+        let (Some(reader), Some(dictionary)) = (self.reader.as_mut(), self.dictionary.as_mut())
+        else {
+            return false;
+        };
+        if !matches!(reader.overlay, Overlay::None) {
+            return false;
+        }
+        let Some(pressed) = reader::word_at(reader, at.0, at.1, &mut self.gfx.fonts) else {
+            return false;
+        };
+        let mut found = dictionary
+            .lookup(&pressed.text, pressed.starts_sentence)
+            .or_else(|| dictionary.lookup(&pressed.part, pressed.starts_sentence));
+        let (mut text, mut marks) = (pressed.text, pressed.marks);
+        // Text with a dash or slash in it is usually two words. Look up the
+        // touched one unless the whole thing is an entry, as "and/or" is.
+        if found.is_none()
+            && let Some((side, side_marks)) = pressed.side
+        {
+            found = dictionary.lookup(&side, false);
+            (text, marks) = (side, side_marks);
+        }
+        let word = found
+            .as_ref()
+            .map_or_else(|| dictionary::clean(&text), |found| found.word.clone());
+        reader.overlay = Overlay::Define(reader::Lookup {
+            blocks: dictionary::blocks(found.as_ref(), &word),
+            word,
+            marks,
+            page: 0,
+        });
+        true
+    }
+
     fn reader_action(&mut self, action: reader::Action) -> Effect {
         use reader::Action as A;
         match action {
@@ -782,6 +871,8 @@ impl App {
             A::Page(page) => {
                 if let Overlay::Footnote { id, .. } = reader.overlay {
                     reader.overlay = Overlay::Footnote { id, page };
+                } else if let Overlay::Define(lookup) = &mut reader.overlay {
+                    lookup.page = page;
                 }
             }
             A::Link(url) => {

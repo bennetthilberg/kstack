@@ -1,0 +1,16 @@
+// Copy this file to wrangler.jsonc, then set the route to a domain you own and
+// the database_id to the one `npx wrangler d1 create kstack` prints.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kstack-web",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "define": { "PACKAGE_VERSION": "\"3.2.2\"" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "ks.example.com", "custom_domain": true }],
+  "observability": { "enabled": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "kstack", "database_id": "your-d1-database-id" }],
+  "workflows": [{ "name": "kstack-ingest", "binding": "INGEST", "class_name": "IngestWorkflow" }]
+}

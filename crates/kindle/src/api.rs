@@ -157,6 +157,38 @@ impl Client {
             .map_err(|_| "The image could not be read.".into())
     }
 
+    /// A GET to the owner's own server, signed with its token. It never
+    /// carries the Substack cookies, which belong to Substack alone.
+    pub fn bearer_json(&mut self, endpoint: &str, token: &str) -> Result<Value, String> {
+        let url = Url::parse(endpoint).map_err(|_| "Invalid feed address.")?;
+        if url.scheme() != "https"
+            || !matches!(url.host(), Some(url::Host::Domain(host)) if host.contains('.') && !host.ends_with(".local"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("The feed needs a public HTTPS address.".into());
+        }
+        self.throttle();
+        let mut response = self
+            .agent
+            .get(url.as_str())
+            .header("User-Agent", "kstack")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(|_| "The feed request failed.")?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("The feed answered HTTP {status}."));
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_json()
+            .map_err(|_| "The feed sent invalid JSON.".into())
+    }
+
     fn throttle(&mut self) {
         if let Some(last) = self.last_request {
             thread::sleep(Duration::from_millis(250).saturating_sub(last.elapsed()));

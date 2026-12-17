@@ -17,3 +17,14 @@ chmod +x kstack.new
 mv kstack.new kstack
 tile=/mnt/us/documents/kstack-reader-test.sh
 if [ -e "$tile" ]; then cmp -s reader-test.sh "$tile"; else cp reader-test.sh "$tile"; fi'
+
+# The dictionary is big and rarely changes, so copy it only when the Kindle's
+# copy is missing or a different size.
+if [ -f out/dictionary.kdict ]; then
+    size=$(wc -c < out/dictionary.kdict | tr -d ' ')
+    there=$(ssh_cmd 'f=/mnt/us/kstack/dictionary.kdict; if [ -f "$f" ]; then wc -c <"$f"; else echo 0; fi' | tr -d ' ')
+    if [ "$size" != "$there" ]; then
+        scp_cmd out/dictionary.kdict "$host:/mnt/us/kstack/dictionary.kdict.new"
+        ssh_cmd 'mv /mnt/us/kstack/dictionary.kdict.new /mnt/us/kstack/dictionary.kdict'
+    fi
+fi
